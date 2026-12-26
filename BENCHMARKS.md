@@ -19,25 +19,25 @@ Measured with `/usr/bin/time -f "wall=%es user=%Us sys=%Ss max_rss=%M KB"` redir
 
 | Engine | Wall Time | User CPU | Sys CPU | Peak RSS | Binary Size |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `scribbly-md` (semantic, no HL) | **0.02 s** | **0.01 s** | 0.00 s | **11.3 MB** | **837 KB** |
-| `scribbly-md` (semantic + built-in HL) | **0.02 s** | **0.01 s** | 0.00 s | **12.2 MB** | **837 KB** |
+| `scribbly-md` (semantic, no HL) | **0.02 s** | **0.01 s** | 0.00 s | **8.8 MB** | **837 KB** |
+| `scribbly-md` (semantic + built-in HL) | **0.02 s** | **0.01 s** | 0.00 s | **7.6 MB** | **837 KB** |
 | `scribbly-md` (utility + built-in HL) | **0.02 s** | **0.01 s** | 0.00 s | **14.5 MB** | **837 KB** |
 | `md4c` 0.5.2 (C, `--github`, no HL) | 0.01 s | 0.01 s | 0.00 s | 4.9 MB | 268 KB |
 | `comrak` 1.5 (Rust, `--gfm`, no HL) | 0.06 s | 0.04 s | 0.01 s | 25.1 MB | 4.2 MB |
-| `comrak` 1.5 (Rust, `--gfm`, `syntect` CSS HL) | 0.61 s | 0.59 s | 0.01 s | 30.2 MB | 4.2 MB |
+| `comrak` 1.5 (Rust, `--gfm`, `syntect` CSS HL) | 0.61 s | 0.59 s | 0.01 s | 28.5 MB | 4.2 MB |
 
-With syntax highlighting enabled on the same 948 KB document, `scribbly-md` finishes in **0.02 s** (`0.01 s` user CPU, `12.2 MB` RSS) versus `0.61 s` (`0.59 s` user CPU, `30.2 MB` RSS) for `comrak` with `syntect`.
+With syntax highlighting enabled on the same 948 KB document, `scribbly-md` finishes in **0.02 s** (`0.01 s` user CPU, `7.6 MB` RSS) versus `0.61 s` (`0.59 s` user CPU, `28.5 MB` RSS) for `comrak` with `syntect`.
 
 ## 2. Native CLI: 10 MiB Stress Document (9.5 MB)
 
 | Engine | Wall Time | Throughput | User + Sys CPU | Peak RSS |
 | :--- | ---: | ---: | ---: | ---: |
-| `scribbly-md` (semantic, no HL) | **0.19 s** | **50.0 MB/s** | 0.19 s | **77.4 MB** |
-| `scribbly-md` (semantic + built-in HL) | **0.21 s** | **45.2 MB/s** | 0.20 s | **83.8 MB** |
-| `md4c` 0.5.2 (C, `--github`, no HL) | 0.12 s | 79.0 MB/s | 0.11 s | 35.4 MB |
-| `comrak` 1.5 (Rust, `--gfm`, no HL) | 0.57 s | 16.7 MB/s | 0.56 s | 202.5 MB |
+| `scribbly-md` (semantic, no HL) | **0.19 s** | **50.0 MB/s** | 0.19 s | **55.3 MB** |
+| `scribbly-md` (semantic + built-in HL) | **0.21 s** | **45.2 MB/s** | 0.20 s | **55.0 MB** |
+| `md4c` 0.5.2 (C, `--github`, no HL) | 0.12 s | 79.0 MB/s | 0.11 s | 33.1 MB |
+| `comrak` 1.5 (Rust, `--gfm`, no HL) | 0.57 s | 16.7 MB/s | 0.56 s | 201.3 MB |
 
-Because `scribbly-md` streams `O(paragraph)` instead of allocating a full document AST, Peak RSS on a 9.5 MB document stays at **77.4 MB** versus **202.5 MB** for `comrak` (2.6x lower RAM and 3.0x faster).
+Because `scribbly-md` streams directly into a bounded 64 KiB `BufWriter` via `render_markdown_to_writer()` instead of allocating a full document AST or buffering the full HTML output in RAM, Peak RSS on a 9.5 MB document stays at **55.0 MB** versus **201.3 MB** for `comrak` (3.6x lower RAM and 3.0x faster).
 
 ## 3. PHP 8.5 In-Process: `scribbly-md` FFI vs `Parsedown 1.7`
 

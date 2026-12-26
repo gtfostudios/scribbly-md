@@ -4,7 +4,7 @@ A fast, memory-safe CommonMark and GitHub Flavored Markdown engine written in Ru
 
 Named after the Australian scribbly gum (*Eucalyptus haemastoma*), whose smooth white bark is etched with natural "handwriting" trails.
 
-**Current status:** Pre-1.0 (`v0.3.0`) | **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+**Current status:** Pre-1.0 (`v0.3.1`) | **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
 [Install](INSTALL.md) | [Benchmarks](BENCHMARKS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md)
 
@@ -31,17 +31,17 @@ Measured on a Raspberry Pi 5 (ARM Cortex-A76 `aarch64`, 4 cores, Ubuntu Linux, P
 
 | Engine | Wall Time | Throughput | CPU (user + sys) | Peak RSS | Binary Size |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `scribbly-md` (Rust, semantic, no HL) | **0.19 s** | **50.0 MB/s** | 0.19 s | **77.4 MB** | **837 KB** |
-| `scribbly-md` (Rust, semantic + HL) | **0.21 s** | **45.2 MB/s** | 0.20 s | **83.8 MB** | **837 KB** |
-| `comrak` 1.5 (Rust, `--gfm`, no HL) | 0.57 s | 16.7 MB/s | 0.56 s | 202.5 MB | 4.2 MB |
-| `md4c` 0.5.2 (C, `--github`, no HL) | 0.12 s | 79.0 MB/s | 0.11 s | 35.4 MB | 268 KB |
+| `scribbly-md` (Rust, semantic, no HL) | **0.19 s** | **50.0 MB/s** | 0.19 s | **55.3 MB** | **837 KB** |
+| `scribbly-md` (Rust, semantic + HL) | **0.21 s** | **45.2 MB/s** | 0.20 s | **55.0 MB** | **837 KB** |
+| `comrak` 1.5 (Rust, `--gfm`, no HL) | 0.57 s | 16.7 MB/s | 0.56 s | 201.3 MB | 4.2 MB |
+| `md4c` 0.5.2 (C, `--github`, no HL) | 0.12 s | 79.0 MB/s | 0.11 s | 33.1 MB | 268 KB |
 
 ### 1 MiB Document With Syntax Highlighting (`scribbly-md` vs `comrak` + `syntect`)
 
 | Engine | Wall Time | CPU (user + sys) | Peak RSS | Result |
 | :--- | ---: | ---: | ---: | :--- |
-| `scribbly-md` (semantic + built-in HL) | **0.02 s** | **0.01 s** | **12.2 MB** | **30x faster wall, 60x less CPU, 60% less RAM** |
-| `comrak` 1.5 (`--gfm --syntax-highlighting css`) | 0.61 s | 0.60 s | 30.2 MB | Pulls in `syntect` + `onig_sys` C regex |
+| `scribbly-md` (semantic + built-in HL) | **0.02 s** | **0.01 s** | **7.6 MB** | **30x faster wall, 60x less CPU, 3.7x less RAM** |
+| `comrak` 1.5 (`--gfm --syntax-highlighting css`) | 0.61 s | 0.60 s | 28.5 MB | Pulls in `syntect` + `onig_sys` C regex |
 
 ### PHP 8.5 In-Process (`scribbly-md` FFI vs `Parsedown 1.7`)
 
@@ -153,6 +153,6 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 
 ## Help Us Test & License
 
-`scribbly-md` is pre-1.0 (`v0.3.0`). If you hit a CommonMark edge case, a syntax-highlighting quirk, or an FFI issue on your platform, please open an issue with the minimal Markdown input and your OS/PHP/Rust versions.
+`scribbly-md` is pre-1.0 (`v0.3.1`). If you hit a CommonMark edge case, a syntax-highlighting quirk, or an FFI issue on your platform, please open an issue with the minimal Markdown input and your OS/PHP/Rust versions.
 
 For security reports, see [SECURITY.md](SECURITY.md). Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

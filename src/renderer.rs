@@ -12,6 +12,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
+use std::io::{self, Write as IoWrite};
+
+use memchr::memchr;
 
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag,
@@ -173,7 +176,42 @@ pub fn render(input: &str, opts: &RenderOptions) -> String {
     if input.is_empty() {
         return String::new();
     }
+    // Pre-allocate to avoid repeated reallocations (~1.35x for semantic, ~1.6x for utility).
+    let cap = if opts.output_style == OutputStyle::Semantic {
+        input.len() + (input.len() >> 2) + 256
+    } else {
+        input.len() + (input.len() >> 1) + 256
+    };
+    let mut out = String::with_capacity(cap);
+    render_internal(input, opts, &mut out, None::<&mut io::Sink>).expect("infallible String write");
+    out
+}
 
+/// Stream rendered HTML directly into any `std::io::Write` sink using a bounded 64 KiB
+/// scratch buffer (flushing every 32 KiB between top-level blocks). Ideal for large files
+/// and CLI pipelines where holding the full HTML output string in RAM is unnecessary.
+pub fn render_to_writer<W: IoWrite>(
+    input: &str,
+    opts: &RenderOptions,
+    writer: &mut W,
+) -> io::Result<()> {
+    if input.is_empty() {
+        return Ok(());
+    }
+    let mut chunk_buf = String::with_capacity(65_536);
+    render_internal(input, opts, &mut chunk_buf, Some(writer))?;
+    if !chunk_buf.is_empty() {
+        writer.write_all(chunk_buf.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn render_internal<W: IoWrite>(
+    input: &str,
+    opts: &RenderOptions,
+    out: &mut String,
+    mut sink: Option<&mut W>,
+) -> io::Result<()> {
     // Normalize unescaped `|` inside backtick code spans on GFM table rows so AI-generated
     // tables like `| `MID | FWD` |` never split mid-code-span. Zero allocation fast path when unused.
     let normalized = normalize_table_code_pipes(input);
@@ -201,15 +239,13 @@ pub fn render(input: &str, opts: &RenderOptions) -> String {
         cmark_opts |= Options::ENABLE_SUBSCRIPT | Options::ENABLE_SUPERSCRIPT;
     }
 
-    // Pre-allocate generously to avoid repeated reallocations (~1.5x input + slack).
-    let mut out = String::with_capacity(src.len() + (src.len() >> 1) + 256);
-
     let mut stream = EventStream::new(Parser::new_ext(src, cmark_opts));
     let mut para_buf: Vec<Event<'_>> = Vec::with_capacity(16);
     let mut heading_buf: Vec<Event<'_>> = Vec::with_capacity(8);
+    let mut plain_heading = String::with_capacity(64);
 
     let mut state = RendererState {
-        out: &mut out,
+        out,
         opts,
         code_block_idx: 0,
         code_block: None,
@@ -226,12 +262,20 @@ pub fn render(input: &str, opts: &RenderOptions) -> String {
 
     // Stream document with O(paragraph) working memory.
     while let Some(ev) = stream.next_event() {
-        // 0. Buffer a single Heading (reusing `heading_buf`) to emit deterministic `id="..."`
-        //    anchor slugs matching `extract_toc()` (powers Scrollspy / TOC navigation).
+        // Flush bounded output buffer to streaming sink when >= 32 KiB
+        if let Some(ref mut w) = sink {
+            if state.out.len() >= 32_768 {
+                w.write_all(state.out.as_bytes())?;
+                state.out.clear();
+            }
+        }
+
+        // 0. Buffer a single Heading (reusing `heading_buf` and `plain_heading`) to emit
+        //    deterministic `id="..."` anchor slugs matching `extract_toc()`.
         if state.code_block.is_none() {
             if let Event::Start(Tag::Heading { level, .. }) = ev {
                 heading_buf.clear();
-                let mut plain_heading = String::new();
+                plain_heading.clear();
                 while let Some(inner_ev) = stream.next_event() {
                     if matches!(inner_ev, Event::End(TagEnd::Heading(_))) {
                         break;
@@ -244,9 +288,10 @@ pub fn render(input: &str, opts: &RenderOptions) -> String {
                     heading_buf.push(inner_ev);
                 }
 
-                let slug = if state.opts.heading_ids && !plain_heading.trim().is_empty() {
+                let trimmed_heading = plain_heading.trim();
+                let slug = if state.opts.heading_ids && !trimmed_heading.is_empty() {
                     Some(slugify_heading(
-                        plain_heading.trim(),
+                        trimmed_heading,
                         &mut state.seen_heading_slugs,
                     ))
                 } else {
@@ -318,7 +363,7 @@ pub fn render(input: &str, opts: &RenderOptions) -> String {
     }
 
     state.close_dangling_spoiler();
-    out
+    Ok(())
 }
 
 struct RendererState<'a> {
@@ -1249,24 +1294,28 @@ fn is_gfm_table_sep_line(line: &str) -> bool {
 
 /// Escape unescaped `|` characters inside inline backtick spans ONLY on lines belonging to
 /// a GFM table block (outside fenced code blocks).
+///
+/// Single-pass, zero-`Vec` streaming scanner: allocates nothing unless a table line actually
+/// contains an unescaped `|` inside a backtick code span.
 fn normalize_table_code_pipes(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
-    if !bytes.contains(&b'|') || !bytes.contains(&b'`') {
+    if memchr(b'|', bytes).is_none() || memchr(b'`', bytes).is_none() {
         return None;
     }
 
-    let lines: Vec<&str> = input.split_inclusive('\n').collect();
-    let n = lines.len();
-
-    let mut is_table_line = vec![false; n];
+    let mut out: Option<String> = None;
     let mut in_fence = false;
     let mut fence_char = b'`';
     let mut fence_len = 0usize;
-    let mut non_fence_pipe = vec![false; n];
+    let mut in_table = false;
+    let mut prev_line: Option<(&str, usize, bool)> = None;
+    let mut offset = 0usize;
 
-    for (idx, &raw_line) in lines.iter().enumerate() {
+    for raw_line in input.split_inclusive('\n') {
         let trimmed = raw_line.trim_start();
         let tb = trimmed.as_bytes();
+        let mut is_fence_delim = false;
+
         if tb.len() >= 3 && (tb[0] == b'`' || tb[0] == b'~') {
             let fc = tb[0];
             let run = tb.iter().take_while(|&&c| c == fc).count();
@@ -1275,75 +1324,59 @@ fn normalize_table_code_pipes(input: &str) -> Option<String> {
                     in_fence = true;
                     fence_char = fc;
                     fence_len = run;
+                    in_table = false;
+                    is_fence_delim = true;
                 } else if fc == fence_char && run >= fence_len && trimmed[run..].trim().is_empty() {
                     in_fence = false;
+                    is_fence_delim = true;
                 }
-                continue;
             }
         }
-        if !in_fence && raw_line.contains('|') {
-            non_fence_pipe[idx] = true;
-        }
-    }
 
-    for idx in 1..n {
-        if non_fence_pipe[idx] && non_fence_pipe[idx - 1] && is_gfm_table_sep_line(lines[idx]) {
-            is_table_line[idx - 1] = true;
-            is_table_line[idx] = true;
-            let mut k = idx + 1;
-            while k < n && non_fence_pipe[k] && !lines[k].trim().is_empty() {
-                is_table_line[k] = true;
-                k += 1;
-            }
-        }
-    }
+        let has_pipe = !in_fence && !is_fence_delim && memchr(b'|', raw_line.as_bytes()).is_some();
 
-    let mut out: Option<String> = None;
-    let mut offset = 0usize;
-
-    for (idx, &raw_line) in lines.iter().enumerate() {
-        if is_table_line[idx] && raw_line.contains('`') {
-            let lb = raw_line.as_bytes();
-            let mut i = 0usize;
-            let mut in_code = false;
-            let mut tick_run = 0usize;
-            let mut line_changed = false;
-            let mut line_buf = String::new();
-            let mut last = 0usize;
-
-            while i < lb.len() {
-                if lb[i] == b'`' {
-                    let run = lb[i..].iter().take_while(|&&c| c == b'`').count();
-                    if !in_code {
-                        in_code = true;
-                        tick_run = run;
-                    } else if run == tick_run {
-                        in_code = false;
-                        tick_run = 0;
+        // Check if this line is a GFM table separator row confirming `prev_line` as a table header.
+        let started_table = if !in_table && has_pipe && is_gfm_table_sep_line(raw_line) {
+            if let Some((prev_str, prev_off, prev_pipe)) = prev_line {
+                if prev_pipe {
+                    in_table = true;
+                    // Back-patch the header line if it contained unescaped `|` inside backticks.
+                    if let Some(fixed_header) = escape_code_pipes_in_line(prev_str) {
+                        let buf = out.get_or_insert_with(|| {
+                            let mut s = String::with_capacity(input.len() + 32);
+                            s.push_str(&input[..prev_off]);
+                            s
+                        });
+                        // If `out` already copied `prev_str`, rewind before pushing `fixed_header`.
+                        if buf.len() > prev_off && buf.ends_with(prev_str) {
+                            buf.truncate(buf.len() - prev_str.len());
+                        }
+                        buf.push_str(&fixed_header);
                     }
-                    i += run;
-                    continue;
+                    true
+                } else {
+                    false
                 }
-                if in_code && lb[i] == b'|' && (i == 0 || lb[i - 1] != b'\\') {
-                    if !line_changed {
-                        line_changed = true;
-                        line_buf.reserve(raw_line.len() + 8);
-                    }
-                    line_buf.push_str(&raw_line[last..i]);
-                    line_buf.push_str("\\|");
-                    last = i + 1;
-                }
-                i += 1;
+            } else {
+                false
             }
+        } else {
+            false
+        };
 
-            if line_changed {
-                line_buf.push_str(&raw_line[last..]);
+        if in_table && !started_table && (!has_pipe || trimmed.is_empty()) {
+            in_table = false;
+        }
+
+        if in_table && !started_table {
+            if let Some(fixed) = escape_code_pipes_in_line(raw_line) {
                 let buf = out.get_or_insert_with(|| {
                     let mut s = String::with_capacity(input.len() + 32);
                     s.push_str(&input[..offset]);
                     s
                 });
-                buf.push_str(&line_buf);
+                buf.push_str(&fixed);
+                prev_line = Some((raw_line, offset, has_pipe));
                 offset += raw_line.len();
                 continue;
             }
@@ -1352,10 +1385,51 @@ fn normalize_table_code_pipes(input: &str) -> Option<String> {
         if let Some(buf) = out.as_mut() {
             buf.push_str(raw_line);
         }
+        prev_line = Some((raw_line, offset, has_pipe));
         offset += raw_line.len();
     }
 
     out
+}
+
+/// If `raw_line` contains an unescaped `|` inside inline backticks, return the escaped line.
+fn escape_code_pipes_in_line(raw_line: &str) -> Option<String> {
+    let lb = raw_line.as_bytes();
+    memchr(b'`', lb)?;
+    let mut i = 0usize;
+    let mut in_code = false;
+    let mut tick_run = 0usize;
+    let mut line_buf: Option<String> = None;
+    let mut last = 0usize;
+
+    while i < lb.len() {
+        if lb[i] == b'`' {
+            let run = lb[i..].iter().take_while(|&&c| c == b'`').count();
+            if !in_code {
+                in_code = true;
+                tick_run = run;
+            } else if run == tick_run {
+                in_code = false;
+                tick_run = 0;
+            }
+            i += run;
+            continue;
+        }
+        if in_code && lb[i] == b'|' && (i == 0 || lb[i - 1] != b'\\') {
+            let buf = line_buf.get_or_insert_with(|| String::with_capacity(raw_line.len() + 8));
+            buf.push_str(&raw_line[last..i]);
+            buf.push_str("\\|");
+            last = i + 1;
+        }
+        i += 1;
+    }
+
+    if let Some(mut buf) = line_buf {
+        buf.push_str(&raw_line[last..]);
+        Some(buf)
+    } else {
+        None
+    }
 }
 
 fn parse_draft_action(url: &str) -> Option<(DraftKind, u64)> {

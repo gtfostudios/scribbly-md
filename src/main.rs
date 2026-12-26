@@ -10,12 +10,12 @@
 
 use std::env;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::process;
 
 use scribbly_md::{
     chunk_markdown, extract_frontmatter, extract_plain_text, extract_toc, normalize_markdown,
-    render_markdown, OutputStyle, RenderOptions,
+    render_markdown_to_writer, OutputStyle, RenderOptions,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -172,8 +172,29 @@ fn main() {
         }
     };
 
+    if cmd == "render" {
+        let res = match output_path {
+            Some(ref out_file) => fs::File::create(out_file).and_then(|f| {
+                let mut w = BufWriter::with_capacity(65_536, f);
+                render_markdown_to_writer(&input, &opts, &mut w)?;
+                w.flush()
+            }),
+            None => {
+                let stdout = io::stdout();
+                let mut w = BufWriter::with_capacity(65_536, stdout.lock());
+                render_markdown_to_writer(&input, &opts, &mut w).and_then(|()| w.flush())
+            }
+        };
+        if let Err(e) = res {
+            if e.kind() != io::ErrorKind::BrokenPipe {
+                eprintln!("scribbly-md: write error: {e}");
+                process::exit(1);
+            }
+        }
+        return;
+    }
+
     let output = match cmd {
-        "render" => render_markdown(&input, &opts),
         "plain" => extract_plain_text(&input),
         "toc" => serde_json::to_string(&extract_toc(&input)).unwrap_or_else(|_| "[]".to_string()),
         "frontmatter" => serde_json::to_string(&extract_frontmatter(&input))

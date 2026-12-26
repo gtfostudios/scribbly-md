@@ -1,8 +1,8 @@
 //! Zero-JS, zero-regex server-side syntax highlighter for fenced code blocks.
-//! Emits theme-safe `.scribbly-hl-*` semantic token spans (defined in `src/input.css`)
+//! Emits theme-safe `.scribbly-hl-*` semantic token spans (defined in `css/scribbly-hl.css`)
 //! so code blocks stay WCAG-AA compliant across dark and light themes.
 
-use crate::escape::push_escaped;
+use crate::escape::push_escaped_text;
 
 /// Skip highlighting above 64 KiB to guarantee sub-millisecond worst-case latency on minified dumps.
 const MAX_HIGHLIGHT_BYTES: usize = 65_536;
@@ -24,19 +24,29 @@ enum Lang {
 }
 
 fn classify_lang(lang: &str) -> Lang {
-    match lang.to_ascii_lowercase().as_str() {
-        "php" => Lang::Php,
-        "rust" | "rs" => Lang::Rust,
-        "js" | "javascript" | "ts" | "typescript" | "jsx" | "tsx" | "mjs" | "cjs" => Lang::Js,
-        "json" | "jsonc" => Lang::Json,
-        "sql" | "mysql" | "mariadb" | "sqlite" | "pgsql" => Lang::Sql,
-        "bash" | "sh" | "zsh" | "shell" | "console" => Lang::Bash,
-        "python" | "py" => Lang::Python,
-        "c" | "cpp" | "c++" | "cc" | "h" | "hpp" | "csharp" | "c#" | "cs" | "java" | "kotlin"
-        | "kt" | "go" | "swift" | "dart" => Lang::CStyle,
-        "html" | "xml" | "svg" | "phtml" | "xhtml" => Lang::Html,
-        "css" | "scss" => Lang::Css,
-        "yaml" | "yml" | "toml" | "ini" | "conf" => Lang::YamlToml,
+    let b = lang.as_bytes();
+    if b.len() > 12 || b.is_empty() {
+        return Lang::Plain;
+    }
+    let mut lower = [0u8; 12];
+    for (dst, &src) in lower.iter_mut().zip(b.iter()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    match &lower[..b.len()] {
+        b"php" => Lang::Php,
+        b"rust" | b"rs" => Lang::Rust,
+        b"js" | b"javascript" | b"ts" | b"typescript" | b"jsx" | b"tsx" | b"mjs" | b"cjs" => {
+            Lang::Js
+        }
+        b"json" | b"jsonc" => Lang::Json,
+        b"sql" | b"mysql" | b"mariadb" | b"sqlite" | b"pgsql" => Lang::Sql,
+        b"bash" | b"sh" | b"zsh" | b"shell" | b"console" => Lang::Bash,
+        b"python" | b"py" => Lang::Python,
+        b"c" | b"cpp" | b"c++" | b"cc" | b"h" | b"hpp" | b"csharp" | b"c#" | b"cs" | b"java"
+        | b"kotlin" | b"kt" | b"go" | b"swift" | b"dart" => Lang::CStyle,
+        b"html" | b"xml" | b"svg" | b"phtml" | b"xhtml" => Lang::Html,
+        b"css" | b"scss" => Lang::Css,
+        b"yaml" | b"yml" | b"toml" | b"ini" | b"conf" => Lang::YamlToml,
         _ => Lang::Plain,
     }
 }
@@ -45,7 +55,7 @@ fn classify_lang(lang: &str) -> Lang {
 pub fn push_highlighted(out: &mut String, lang_raw: &str, code: &str) {
     let lang = classify_lang(lang_raw);
     if lang == Lang::Plain || code.len() > MAX_HIGHLIGHT_BYTES || code.is_empty() {
-        push_escaped(out, code);
+        push_escaped_text(out, code);
         return;
     }
 
@@ -62,7 +72,7 @@ fn push_span(out: &mut String, cls: &str, text: &str) {
     out.push_str("<span class=\"");
     out.push_str(cls);
     out.push_str("\">");
-    push_escaped(out, text);
+    push_escaped_text(out, text);
     out.push_str("</span>");
 }
 
@@ -76,7 +86,7 @@ fn highlight_json(out: &mut String, code: &str) {
         let b = bytes[i];
         if b == b'"' {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             i += 1;
@@ -107,7 +117,7 @@ fn highlight_json(out: &mut String, code: &str) {
         }
         if b.is_ascii_digit() || (b == b'-' && i + 1 < len && bytes[i + 1].is_ascii_digit()) {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             i += 1;
@@ -129,7 +139,7 @@ fn highlight_json(out: &mut String, code: &str) {
             let word = &code[start..i];
             if matches!(word, "true" | "false" | "null") {
                 if start > plain_start {
-                    push_escaped(out, &code[plain_start..start]);
+                    push_escaped_text(out, &code[plain_start..start]);
                 }
                 push_span(out, "scribbly-hl-kw", word);
                 plain_start = i;
@@ -140,7 +150,7 @@ fn highlight_json(out: &mut String, code: &str) {
     }
 
     if plain_start < len {
-        push_escaped(out, &code[plain_start..]);
+        push_escaped_text(out, &code[plain_start..]);
     }
 }
 
@@ -154,7 +164,7 @@ fn highlight_html(out: &mut String, code: &str) {
         // HTML comment: <!-- ... -->
         if bytes[i] == b'<' && code[i..].starts_with("<!--") {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             if let Some(rel) = code[i + 4..].find("-->") {
@@ -173,14 +183,14 @@ fn highlight_html(out: &mut String, code: &str) {
             && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'/' || bytes[i + 1] == b'!')
         {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             // Emit `<` or `</`
             let mut j = i + 1;
             if j < len && (bytes[j] == b'/' || bytes[j] == b'!') {
                 j += 1;
             }
-            push_escaped(out, &code[i..j]);
+            push_escaped_text(out, &code[i..j]);
             let tag_start = j;
             while j < len
                 && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_' | b':'))
@@ -197,7 +207,7 @@ fn highlight_html(out: &mut String, code: &str) {
                 let c = bytes[j];
                 if c == b'"' || c == b'\'' {
                     if j > inner_plain {
-                        push_escaped(out, &code[inner_plain..j]);
+                        push_escaped_text(out, &code[inner_plain..j]);
                     }
                     let q = c;
                     let s_start = j;
@@ -221,7 +231,7 @@ fn highlight_html(out: &mut String, code: &str) {
                         j += 1;
                     }
                     if a_start > inner_plain {
-                        push_escaped(out, &code[inner_plain..a_start]);
+                        push_escaped_text(out, &code[inner_plain..a_start]);
                     }
                     push_span(out, "scribbly-hl-attr", &code[a_start..j]);
                     inner_plain = j;
@@ -233,7 +243,7 @@ fn highlight_html(out: &mut String, code: &str) {
                 j += 1;
             }
             if j > inner_plain {
-                push_escaped(out, &code[inner_plain..j]);
+                push_escaped_text(out, &code[inner_plain..j]);
             }
             i = j;
             plain_start = i;
@@ -243,7 +253,7 @@ fn highlight_html(out: &mut String, code: &str) {
     }
 
     if plain_start < len {
-        push_escaped(out, &code[plain_start..]);
+        push_escaped_text(out, &code[plain_start..]);
     }
 }
 
@@ -257,7 +267,7 @@ fn highlight_css(out: &mut String, code: &str) {
         let b = bytes[i];
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             if let Some(rel) = code[i + 2..].find("*/") {
@@ -271,7 +281,7 @@ fn highlight_css(out: &mut String, code: &str) {
         }
         if b == b'"' || b == b'\'' {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             i = scan_quoted(bytes, i, b);
@@ -281,7 +291,7 @@ fn highlight_css(out: &mut String, code: &str) {
         }
         if b == b'@' && i + 1 < len && bytes[i + 1].is_ascii_alphabetic() {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             i += 1;
@@ -294,7 +304,7 @@ fn highlight_css(out: &mut String, code: &str) {
         }
         if b == b'#' && i + 3 < len && bytes[i + 1].is_ascii_hexdigit() {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             i += 1;
@@ -309,7 +319,7 @@ fn highlight_css(out: &mut String, code: &str) {
             let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
             if prev_ok {
                 if i > plain_start {
-                    push_escaped(out, &code[plain_start..i]);
+                    push_escaped_text(out, &code[plain_start..i]);
                 }
                 let start = i;
                 while i < len
@@ -326,7 +336,7 @@ fn highlight_css(out: &mut String, code: &str) {
     }
 
     if plain_start < len {
-        push_escaped(out, &code[plain_start..]);
+        push_escaped_text(out, &code[plain_start..]);
     }
 }
 
@@ -347,7 +357,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
         // 1. Line comments (`//`, `#`, `-- `)
         if supports_slash_com && b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             while i < len && bytes[i] != b'\n' {
@@ -359,7 +369,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
         }
         if supports_slash_com && b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             if let Some(rel) = code[i + 2..].find("*/") {
@@ -375,7 +385,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
             // In Rust/C, `#` is macro/attribute/preprocessor, not a comment; here only PHP/Bash/Python/YAML
             if !(lang == Lang::Php && i + 1 < len && bytes[i + 1] == b'[') {
                 if i > plain_start {
-                    push_escaped(out, &code[plain_start..i]);
+                    push_escaped_text(out, &code[plain_start..i]);
                 }
                 let start = i;
                 while i < len && bytes[i] != b'\n' {
@@ -388,7 +398,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
         }
         if supports_dash_com && b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             while i < len && bytes[i] != b'\n' {
@@ -402,7 +412,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
         // 2. String literals (`"..."`, `'...'`, or backticks)
         if b == b'"' || (b == b'\'' && lang != Lang::Rust) || (supports_backtick_str && b == b'`') {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             i = scan_quoted(bytes, i, b);
@@ -415,7 +425,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
             let next = bytes[i + 1];
             if next == b'\\' && i + 3 < len && bytes[i + 3] == b'\'' {
                 if i > plain_start {
-                    push_escaped(out, &code[plain_start..i]);
+                    push_escaped_text(out, &code[plain_start..i]);
                 }
                 push_span(out, "scribbly-hl-str", &code[i..i + 4]);
                 i += 4;
@@ -423,7 +433,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
                 continue;
             } else if next != b'\'' && bytes[i + 2] == b'\'' {
                 if i > plain_start {
-                    push_escaped(out, &code[plain_start..i]);
+                    push_escaped_text(out, &code[plain_start..i]);
                 }
                 push_span(out, "scribbly-hl-str", &code[i..i + 3]);
                 i += 3;
@@ -439,7 +449,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
             && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
         {
             if i > plain_start {
-                push_escaped(out, &code[plain_start..i]);
+                push_escaped_text(out, &code[plain_start..i]);
             }
             let start = i;
             i += 1;
@@ -456,7 +466,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
             let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
             if prev_ok {
                 if i > plain_start {
-                    push_escaped(out, &code[plain_start..i]);
+                    push_escaped_text(out, &code[plain_start..i]);
                 }
                 let start = i;
                 if b == b'0' && i + 1 < len && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B') {
@@ -500,7 +510,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
 
             if let Some(c) = cls {
                 if start > plain_start {
-                    push_escaped(out, &code[plain_start..start]);
+                    push_escaped_text(out, &code[plain_start..start]);
                 }
                 push_span(out, c, word);
                 plain_start = i;
@@ -512,7 +522,7 @@ fn highlight_code(out: &mut String, lang: Lang, code: &str) {
     }
 
     if plain_start < len {
-        push_escaped(out, &code[plain_start..]);
+        push_escaped_text(out, &code[plain_start..]);
     }
 }
 

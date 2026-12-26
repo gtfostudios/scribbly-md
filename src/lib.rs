@@ -114,6 +114,16 @@ pub fn render_markdown(input: &str, opts: &RenderOptions) -> String {
     renderer::render(input, opts)
 }
 
+/// Streaming Rust API: render Markdown directly into any `std::io::Write` sink using a bounded
+/// 64 KiB scratch buffer (avoids allocating the full HTML string in RAM on large documents).
+pub fn render_markdown_to_writer<W: std::io::Write>(
+    input: &str,
+    opts: &RenderOptions,
+    writer: &mut W,
+) -> std::io::Result<()> {
+    renderer::render_to_writer(input, opts, writer)
+}
+
 /// C-ABI return struct matching `include/scribbly_md.h`.
 #[repr(C)]
 pub struct ScribblyMdResult {

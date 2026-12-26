@@ -4,6 +4,15 @@ All notable changes to `scribbly-md` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-26
+### Added
+- **Streaming `std::io::Write` API (`render_markdown_to_writer`):** Flushes rendered HTML in bounded 32 KiB chunks directly to any writer; wired into the `scribbly-md` CLI (`BufWriter`), cutting Peak RSS by 34% on 10 MiB docs (`83.8 MB` to `55.0 MB`) and 38% on 1 MiB docs (`12.2 MB` to `7.6 MB`).
+
+### Changed
+- **Zero-`Vec` table pre-scanner:** Replaced the 3-pass `Vec<&str>` + `Vec<bool>` pre-scan in `normalize_table_code_pipes` with a single-pass SIMD `memchr` scanner that allocates nothing unless a table row contains an unescaped `|` inside backticks.
+- **Zero-alloc syntax highlighter language classification & SIMD escaping:** Removed per-block `to_ascii_lowercase()` heap allocation in `highlight.rs` and switched all 28 highlight escape sites to SIMD `push_escaped_text`.
+- **Heading buffer reuse:** Reused a single `plain_heading` scratch buffer across headings in `renderer.rs`.
+
 ## [0.3.0] - 2026-12-26
 ### Added
 - **Clean Semantic HTML5 Mode (`OutputStyle::Semantic`):** Framework-free HTML5 output alongside existing `"utility"` mode (cuts HTML output size by ~4x on large documents).

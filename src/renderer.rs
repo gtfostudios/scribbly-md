@@ -19,11 +19,13 @@ use pulldown_cmark::{
 };
 
 use crate::embeds::{extract_x_status, extract_youtube_id, push_x_embed, push_youtube_embed};
-use crate::escape::{is_external_http_url, is_forum_attachment_url, is_safe_url, push_escaped};
+use crate::escape::{
+    is_external_http_url, is_forum_attachment_url, is_safe_url, push_escaped, push_escaped_text,
+};
 use crate::extract::slugify_heading;
 use crate::highlight::push_highlighted;
 use crate::inline::{push_inline_text, SPOILER_CLOSE_HTML};
-use crate::RenderOptions;
+use crate::{OutputStyle, RenderOptions};
 
 const SVG_COPY: &str = "<svg class=\"copy-icon w-3.5 h-3.5\" aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\"><rect x=\"9\" y=\"9\" width=\"13\" height=\"13\" rx=\"2\" ry=\"2\"/><path d=\"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1\"/></svg>";
 const SVG_CHECK_COPY: &str = "<svg class=\"check-icon w-3.5 h-3.5 text-accent hidden\" aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3\"><polyline points=\"20 6 9 17 4 12\"/></svg>";
@@ -185,9 +187,22 @@ pub fn render(input: &str, opts: &RenderOptions) -> String {
     if opts.smart_punctuation {
         cmark_opts |= Options::ENABLE_SMART_PUNCTUATION;
     }
+    if opts.frontmatter {
+        cmark_opts |= Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+            | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
+    }
+    if opts.math {
+        cmark_opts |= Options::ENABLE_MATH;
+    }
+    if opts.definition_lists {
+        cmark_opts |= Options::ENABLE_DEFINITION_LIST;
+    }
+    if opts.sub_sup {
+        cmark_opts |= Options::ENABLE_SUBSCRIPT | Options::ENABLE_SUPERSCRIPT;
+    }
 
-    // Pre-allocate generously to avoid repeated reallocations (~1.6x input + slack).
-    let mut out = String::with_capacity(src.len() + src.len() / 2 + 256);
+    // Pre-allocate generously to avoid repeated reallocations (~1.5x input + slack).
+    let mut out = String::with_capacity(src.len() + (src.len() >> 1) + 256);
 
     let mut stream = EventStream::new(Parser::new_ext(src, cmark_opts));
     let mut para_buf: Vec<Event<'_>> = Vec::with_capacity(16);
@@ -198,6 +213,7 @@ pub fn render(input: &str, opts: &RenderOptions) -> String {
         opts,
         code_block_idx: 0,
         code_block: None,
+        in_metadata: false,
         link_stack: Vec::new(),
         active_image: None,
         table_stack: Vec::new(),
@@ -310,6 +326,7 @@ struct RendererState<'a> {
     opts: &'a RenderOptions,
     code_block_idx: usize,
     code_block: Option<CodeBlockState>,
+    in_metadata: bool,
     link_stack: Vec<ActiveLink>,
     active_image: Option<ActiveImage>,
     table_stack: Vec<TableState>,
@@ -321,6 +338,11 @@ struct RendererState<'a> {
 }
 
 impl<'a> RendererState<'a> {
+    #[inline]
+    fn is_semantic(&self) -> bool {
+        self.opts.output_style == OutputStyle::Semantic
+    }
+
     fn open_heading(&mut self, level: HeadingLevel, id: Option<&str>) {
         let (tag_name, cls) = match level {
             HeadingLevel::H1 => ("h1", "text-lg font-bold text-text-primary mt-4 mb-2"),
@@ -340,9 +362,12 @@ impl<'a> RendererState<'a> {
             push_escaped(self.out, slug);
             self.out.push('"');
         }
-        self.out.push_str(" class=\"");
-        self.out.push_str(cls);
-        self.out.push_str("\">");
+        if !self.is_semantic() {
+            self.out.push_str(" class=\"");
+            self.out.push_str(cls);
+            self.out.push('"');
+        }
+        self.out.push('>');
     }
     /// Render a buffered inline event slice (such as a paragraph) with cross-event `||spoiler||` awareness.
     fn render_inline_slice(&mut self, slice: &[Event<'_>]) {
@@ -437,6 +462,34 @@ impl<'a> RendererState<'a> {
     }
 
     fn open_list_item(&mut self, is_task: bool, checked: bool) {
+        if self.is_semantic() {
+            if is_task {
+                if checked {
+                    self.out.push_str(
+                        "<li class=\"task-list-item\"><input type=\"checkbox\" checked disabled> ",
+                    );
+                } else {
+                    self.out.push_str(
+                        "<li class=\"task-list-item\"><input type=\"checkbox\" disabled> ",
+                    );
+                }
+                self.item_stack.push(ListItemState {
+                    is_task: true,
+                    opened: true,
+                    suppress_first_para: true,
+                    in_suppressed_para: false,
+                });
+            } else {
+                self.out.push_str("<li>");
+                self.item_stack.push(ListItemState {
+                    is_task: false,
+                    opened: true,
+                    suppress_first_para: false,
+                    in_suppressed_para: false,
+                });
+            }
+            return;
+        }
         if is_task {
             let box_html = if checked {
                 "<span class=\"inline-flex items-center justify-center w-4 h-4 rounded-full bg-accent-container text-on-accent-container border border-accent-border text-xs mr-1.5 align-text-bottom shrink-0\" aria-hidden=\"true\">&#10003;</span>"
@@ -478,6 +531,14 @@ impl<'a> RendererState<'a> {
     }
 
     fn process_event(&mut self, event: &Event<'_>, has_later_spoiler_delim: bool) {
+        // Inside YAML/TOML frontmatter metadata block: omit from rendered HTML
+        if self.in_metadata {
+            if matches!(event, Event::End(TagEnd::MetadataBlock(_))) {
+                self.in_metadata = false;
+            }
+            return;
+        }
+
         // Inside fenced/indented code block: accumulate raw code bytes verbatim
         if let Some(cb) = self.code_block.as_mut() {
             match event {
@@ -538,15 +599,19 @@ impl<'a> RendererState<'a> {
                 );
             }
             Event::Code(code) => {
-                self.out.push_str(
-                    "<code class=\"px-1.5 py-0.5 rounded-xl bg-surface-elevated border border-border-subtle font-mono text-xs text-accent\">",
-                );
-                push_escaped(self.out, code);
+                if self.is_semantic() {
+                    self.out.push_str("<code>");
+                } else {
+                    self.out.push_str(
+                        "<code class=\"px-1.5 py-0.5 rounded-xl bg-surface-elevated border border-border-subtle font-mono text-xs text-accent\">",
+                    );
+                }
+                push_escaped_text(self.out, code);
                 self.out.push_str("</code>");
             }
             Event::Html(raw) | Event::InlineHtml(raw) => {
                 // Security invariant: never pass raw HTML tags through from user Markdown.
-                push_escaped(self.out, raw);
+                push_escaped_text(self.out, raw);
             }
             Event::SoftBreak => {
                 if self.opts.soft_breaks {
@@ -559,8 +624,12 @@ impl<'a> RendererState<'a> {
                 self.out.push_str("<br>\n");
             }
             Event::Rule => {
-                self.out
-                    .push_str("<hr class=\"border-border-subtle my-3\" />\n");
+                if self.is_semantic() {
+                    self.out.push_str("<hr>\n");
+                } else {
+                    self.out
+                        .push_str("<hr class=\"border-border-subtle my-3\" />\n");
+                }
             }
             Event::TaskListMarker(checked) => {
                 if *checked {
@@ -570,13 +639,24 @@ impl<'a> RendererState<'a> {
                 }
             }
             Event::FootnoteReference(name) => {
-                self.out
-                    .push_str("<sup class=\"text-xs text-accent font-semibold\">[");
-                push_escaped(self.out, name);
+                if self.is_semantic() {
+                    self.out.push_str("<sup class=\"footnote-ref\">[");
+                } else {
+                    self.out
+                        .push_str("<sup class=\"text-xs text-accent font-semibold\">[");
+                }
+                push_escaped_text(self.out, name);
                 self.out.push_str("]</sup>");
             }
-            Event::InlineMath(m) | Event::DisplayMath(m) => {
-                push_escaped(self.out, m);
+            Event::InlineMath(m) => {
+                self.out.push_str("<span class=\"math math-inline\">");
+                push_escaped_text(self.out, m);
+                self.out.push_str("</span>");
+            }
+            Event::DisplayMath(m) => {
+                self.out.push_str("<div class=\"math math-display\">");
+                push_escaped_text(self.out, m);
+                self.out.push_str("</div>\n");
             }
         }
     }
@@ -606,18 +686,31 @@ impl<'a> RendererState<'a> {
                         BlockQuoteKind::Caution => ("danger", "Caution"),
                     };
                     self.blockquote_stack.push(true);
-                    self.out
-                        .push_str("<aside class=\"ui-prose-callout ui-prose-callout-");
-                    self.out.push_str(variant);
-                    self.out
-                        .push_str("\"><div class=\"ui-prose-callout-title\">");
-                    self.out.push_str(label);
-                    self.out.push_str("</div><div>");
+                    if self.is_semantic() {
+                        self.out
+                            .push_str("<aside class=\"markdown-alert markdown-alert-");
+                        self.out.push_str(variant);
+                        self.out.push_str("\"><p class=\"markdown-alert-title\">");
+                        self.out.push_str(label);
+                        self.out.push_str("</p>");
+                    } else {
+                        self.out
+                            .push_str("<aside class=\"ui-prose-callout ui-prose-callout-");
+                        self.out.push_str(variant);
+                        self.out
+                            .push_str("\"><div class=\"ui-prose-callout-title\">");
+                        self.out.push_str(label);
+                        self.out.push_str("</div><div>");
+                    }
                 } else {
                     self.blockquote_stack.push(false);
-                    self.out.push_str(
-                        "<blockquote class=\"bg-surface-sunken border border-border-subtle rounded-xl px-3.5 py-2.5 text-text-secondary my-2\">",
-                    );
+                    if self.is_semantic() {
+                        self.out.push_str("<blockquote>\n");
+                    } else {
+                        self.out.push_str(
+                            "<blockquote class=\"bg-surface-sunken border border-border-subtle rounded-xl px-3.5 py-2.5 text-text-secondary my-2\">",
+                        );
+                    }
                 }
             }
             Tag::CodeBlock(kind) => {
@@ -635,38 +728,63 @@ impl<'a> RendererState<'a> {
             Tag::List(start_num) => match start_num {
                 None => {
                     self.list_stack.push(ListKind::Unordered);
-                    self.out
-                        .push_str("<ul class=\"list-disc pl-6 my-2 space-y-1 text-text-primary\">");
+                    if self.is_semantic() {
+                        self.out.push_str("<ul>\n");
+                    } else {
+                        self.out.push_str(
+                            "<ul class=\"list-disc pl-6 my-2 space-y-1 text-text-primary\">",
+                        );
+                    }
                 }
                 Some(1) => {
                     self.list_stack.push(ListKind::Ordered);
-                    self.out.push_str(
-                        "<ol class=\"list-decimal pl-6 my-2 space-y-1 text-text-primary\">",
-                    );
+                    if self.is_semantic() {
+                        self.out.push_str("<ol>\n");
+                    } else {
+                        self.out.push_str(
+                            "<ol class=\"list-decimal pl-6 my-2 space-y-1 text-text-primary\">",
+                        );
+                    }
                 }
                 Some(n) => {
                     self.list_stack.push(ListKind::Ordered);
                     self.out.push_str("<ol start=\"");
                     let _ = write!(self.out, "{n}");
-                    self.out.push_str(
-                        "\" class=\"list-decimal pl-6 my-2 space-y-1 text-text-primary\">",
-                    );
+                    if self.is_semantic() {
+                        self.out.push_str("\">\n");
+                    } else {
+                        self.out.push_str(
+                            "\" class=\"list-decimal pl-6 my-2 space-y-1 text-text-primary\">",
+                        );
+                    }
                 }
             },
             Tag::Item => {
                 self.open_list_item(false, false);
             }
             Tag::Emphasis => {
-                self.out
-                    .push_str("<em class=\"italic text-text-secondary\">");
+                if self.is_semantic() {
+                    self.out.push_str("<em>");
+                } else {
+                    self.out
+                        .push_str("<em class=\"italic text-text-secondary\">");
+                }
             }
             Tag::Strong => {
-                self.out
-                    .push_str("<strong class=\"font-bold text-text-primary\">");
+                if self.is_semantic() {
+                    self.out.push_str("<strong>");
+                } else {
+                    self.out
+                        .push_str("<strong class=\"font-bold text-text-primary\">");
+                }
             }
             Tag::Strikethrough => {
-                self.out
-                    .push_str("<del class=\"line-through text-text-muted\">");
+                if self.is_semantic() {
+                    self.out.push_str("<del>");
+                } else {
+                    self.out
+                        .push_str("<del class=\"line-through text-text-muted\">");
+                }
             }
             Tag::Link {
                 dest_url, title, ..
@@ -684,8 +802,12 @@ impl<'a> RendererState<'a> {
                 if is_safe_url(raw_url) {
                     self.out.push_str("<a href=\"");
                     push_escaped(self.out, raw_url);
-                    self.out
-                        .push_str("\" class=\"text-accent hover:underline font-medium\"");
+                    if self.is_semantic() {
+                        self.out.push('"');
+                    } else {
+                        self.out
+                            .push_str("\" class=\"text-accent hover:underline font-medium\"");
+                    }
                     if is_external_http_url(raw_url) {
                         self.out
                             .push_str(" target=\"_blank\" rel=\"noopener noreferrer\"");
@@ -711,9 +833,13 @@ impl<'a> RendererState<'a> {
                 });
             }
             Tag::Table(alignments) => {
-                self.out.push_str(
-                    "<div class=\"overflow-x-auto my-4\"><table class=\"min-w-full border-collapse border border-border-subtle text-sm text-text-primary\">",
-                );
+                if self.is_semantic() {
+                    self.out.push_str("<table>\n");
+                } else {
+                    self.out.push_str(
+                        "<div class=\"overflow-x-auto my-4\"><table class=\"min-w-full border-collapse border border-border-subtle text-sm text-text-primary\">",
+                    );
+                }
                 self.table_stack.push(TableState {
                     alignments: alignments.clone(),
                     in_head: false,
@@ -726,9 +852,13 @@ impl<'a> RendererState<'a> {
                     ts.in_head = true;
                     ts.col_idx = 0;
                 }
-                self.out.push_str(
-                    "<thead><tr class=\"bg-surface-elevated border-b border-border-strong\">",
-                );
+                if self.is_semantic() {
+                    self.out.push_str("<thead><tr>");
+                } else {
+                    self.out.push_str(
+                        "<thead><tr class=\"bg-surface-elevated border-b border-border-strong\">",
+                    );
+                }
             }
             Tag::TableRow => {
                 if let Some(ts) = self.table_stack.last_mut() {
@@ -738,56 +868,82 @@ impl<'a> RendererState<'a> {
                     }
                     ts.col_idx = 0;
                 }
-                self.out.push_str(
-                    "<tr class=\"border-b border-border-subtle hover:bg-surface-elevated/40\">",
-                );
+                if self.is_semantic() {
+                    self.out.push_str("<tr>");
+                } else {
+                    self.out.push_str(
+                        "<tr class=\"border-b border-border-subtle hover:bg-surface-elevated/40\">",
+                    );
+                }
             }
             Tag::TableCell => {
-                let (in_head, align_cls) = if let Some(ts) = self.table_stack.last_mut() {
-                    let align = ts
+                let (in_head, align) = if let Some(ts) = self.table_stack.last_mut() {
+                    let a = ts
                         .alignments
                         .get(ts.col_idx)
                         .copied()
                         .unwrap_or(Alignment::None);
                     ts.col_idx += 1;
-                    let cls = match align {
+                    (ts.in_head, a)
+                } else {
+                    (false, Alignment::None)
+                };
+
+                if self.is_semantic() {
+                    let tag = if in_head { "<th" } else { "<td" };
+                    self.out.push_str(tag);
+                    match align {
+                        Alignment::Left => self.out.push_str(" align=\"left\">"),
+                        Alignment::Center => self.out.push_str(" align=\"center\">"),
+                        Alignment::Right => self.out.push_str(" align=\"right\">"),
+                        Alignment::None => self.out.push('>'),
+                    }
+                } else {
+                    let align_cls = match align {
                         Alignment::Center => "text-center",
                         Alignment::Right => "text-right",
                         Alignment::Left | Alignment::None => "text-left",
                     };
-                    (ts.in_head, cls)
-                } else {
-                    (false, "text-left")
-                };
-
-                if in_head {
-                    self.out
-                        .push_str("<th class=\"px-4 py-2.5 font-semibold text-text-primary ");
-                    self.out.push_str(align_cls);
-                    self.out.push_str("\">");
-                } else {
-                    self.out.push_str("<td class=\"px-4 py-2 ");
-                    self.out.push_str(align_cls);
-                    self.out.push_str("\">");
+                    if in_head {
+                        self.out
+                            .push_str("<th class=\"px-4 py-2.5 font-semibold text-text-primary ");
+                        self.out.push_str(align_cls);
+                        self.out.push_str("\">");
+                    } else {
+                        self.out.push_str("<td class=\"px-4 py-2 ");
+                        self.out.push_str(align_cls);
+                        self.out.push_str("\">");
+                    }
                 }
             }
             Tag::FootnoteDefinition(name) => {
-                self.out.push_str(
-                    "<div class=\"text-xs text-text-secondary border-t border-border-subtle mt-3 pt-2\" data-footnote=\"",
-                );
-                push_escaped(self.out, name);
-                self.out
-                    .push_str("\"><strong class=\"text-text-primary mr-1\">[");
-                push_escaped(self.out, name);
-                self.out.push_str("]</strong>");
+                if self.is_semantic() {
+                    self.out
+                        .push_str("<div class=\"footnote-definition\" data-footnote=\"");
+                    push_escaped(self.out, name);
+                    self.out.push_str("\"><strong>[");
+                    push_escaped(self.out, name);
+                    self.out.push_str("]</strong> ");
+                } else {
+                    self.out.push_str(
+                        "<div class=\"text-xs text-text-secondary border-t border-border-subtle mt-3 pt-2\" data-footnote=\"",
+                    );
+                    push_escaped(self.out, name);
+                    self.out
+                        .push_str("\"><strong class=\"text-text-primary mr-1\">[");
+                    push_escaped(self.out, name);
+                    self.out.push_str("]</strong>");
+                }
             }
-            Tag::HtmlBlock
-            | Tag::MetadataBlock(_)
-            | Tag::DefinitionList
-            | Tag::DefinitionListTitle
-            | Tag::DefinitionListDefinition
-            | Tag::Superscript
-            | Tag::Subscript => {}
+            Tag::MetadataBlock(_) => {
+                self.in_metadata = true;
+            }
+            Tag::DefinitionList => self.out.push_str("<dl>\n"),
+            Tag::DefinitionListTitle => self.out.push_str("<dt>"),
+            Tag::DefinitionListDefinition => self.out.push_str("<dd>"),
+            Tag::Superscript => self.out.push_str("<sup>"),
+            Tag::Subscript => self.out.push_str("<sub>"),
+            Tag::HtmlBlock => {}
         }
     }
 
@@ -817,7 +973,11 @@ impl<'a> RendererState<'a> {
             TagEnd::BlockQuote(_) => {
                 let is_callout = self.blockquote_stack.pop().unwrap_or(false);
                 if is_callout {
-                    self.out.push_str("</div></aside>\n");
+                    if self.is_semantic() {
+                        self.out.push_str("</aside>\n");
+                    } else {
+                        self.out.push_str("</div></aside>\n");
+                    }
                 } else {
                     self.out.push_str("</blockquote>\n");
                 }
@@ -834,10 +994,10 @@ impl<'a> RendererState<'a> {
             TagEnd::Item => {
                 self.close_dangling_spoiler();
                 if let Some(item) = self.item_stack.pop() {
-                    if item.is_task {
+                    if item.is_task && !self.is_semantic() {
                         self.out.push_str("</span></li>");
                     } else if item.opened {
-                        self.out.push_str("</li>");
+                        self.out.push_str("</li>\n");
                     }
                 }
             }
@@ -874,18 +1034,24 @@ impl<'a> RendererState<'a> {
                         self.out.push_str("</tbody>");
                     }
                 }
-                self.out.push_str("</table></div>\n");
+                if self.is_semantic() {
+                    self.out.push_str("</table>\n");
+                } else {
+                    self.out.push_str("</table></div>\n");
+                }
             }
             TagEnd::FootnoteDefinition => {
                 self.out.push_str("</div>\n");
             }
-            TagEnd::HtmlBlock
-            | TagEnd::MetadataBlock(_)
-            | TagEnd::DefinitionList
-            | TagEnd::DefinitionListTitle
-            | TagEnd::DefinitionListDefinition
-            | TagEnd::Superscript
-            | TagEnd::Subscript => {}
+            TagEnd::MetadataBlock(_) => {
+                self.in_metadata = false;
+            }
+            TagEnd::DefinitionList => self.out.push_str("</dl>\n"),
+            TagEnd::DefinitionListTitle => self.out.push_str("</dt>\n"),
+            TagEnd::DefinitionListDefinition => self.out.push_str("</dd>\n"),
+            TagEnd::Superscript => self.out.push_str("</sup>"),
+            TagEnd::Subscript => self.out.push_str("</sub>"),
+            TagEnd::HtmlBlock => {}
         }
     }
 
@@ -917,6 +1083,23 @@ impl<'a> RendererState<'a> {
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
                 .collect(),
         };
+
+        if self.is_semantic() {
+            self.out.push_str("<pre><code");
+            if !css_lang.is_empty() {
+                self.out.push_str(" class=\"language-");
+                self.out.push_str(&css_lang);
+                self.out.push('"');
+            }
+            self.out.push('>');
+            if self.opts.syntax_highlight && !cb.lang.is_empty() {
+                push_highlighted(self.out, &cb.lang, code_trimmed);
+            } else {
+                push_escaped_text(self.out, code_trimmed);
+            }
+            self.out.push_str("</code></pre>\n");
+            return;
+        }
 
         self.out.push_str(
             "<div class=\"code-block-container my-4 rounded-3xl overflow-hidden border border-border-subtle bg-surface-sunken shadow-sm font-mono text-xs select-text\">\n<div class=\"code-block-header flex items-center justify-between px-4 py-1.5 bg-surface-elevated/60 border-b border-border-subtle text-text-secondary select-none\"><span class=\"text-xs font-bold uppercase tracking-wider\">",

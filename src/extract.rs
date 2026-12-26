@@ -13,6 +13,45 @@ use serde::Serialize;
 use crate::emoji::lookup_shortcode;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Frontmatter {
+    /// `"yaml"` for `---` blocks or `"toml"` for `+++` blocks.
+    pub format: String,
+    /// Raw frontmatter content between the delimiters.
+    pub raw: String,
+}
+
+/// Extract leading YAML (`---`) or TOML (`+++`) frontmatter from Markdown.
+pub fn extract_frontmatter(input: &str) -> Option<Frontmatter> {
+    let trimmed = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let opts = Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
+    let mut format: Option<&'static str> = None;
+    let mut raw = String::new();
+    let mut in_meta = false;
+
+    for ev in Parser::new_ext(trimmed, opts) {
+        match ev {
+            Event::Start(Tag::MetadataBlock(kind)) => {
+                in_meta = true;
+                format = Some(match kind {
+                    pulldown_cmark::MetadataBlockKind::YamlStyle => "yaml",
+                    pulldown_cmark::MetadataBlockKind::PlusesStyle => "toml",
+                });
+            }
+            Event::Text(t) if in_meta => raw.push_str(&t),
+            Event::End(TagEnd::MetadataBlock(_)) => break,
+            _ if !in_meta => break,
+            _ => {}
+        }
+    }
+
+    format.map(|f| Frontmatter {
+        format: f.to_string(),
+        raw,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TocEntry {
     pub level: u8,
     pub id: String,
@@ -64,9 +103,9 @@ pub fn slugify_heading(text: &str, seen: &mut HashMap<String, usize>) -> String 
     }
 }
 
-/// Convert Markdown into clean, readable plain text for TTS (`ReadAloudBar`) and `FULLTEXT` search.
-/// Strips Markdown syntax, raw HTML, URLs, and fenced code blocks while preserving prose,
-/// link labels, spoiler contents, and `:emoji:` Unicode characters.
+/// Convert Markdown into clean, readable plain text for TTS and full-text search indexes.
+/// Strips Markdown syntax, frontmatter, raw HTML, URLs, and fenced code blocks while preserving
+/// prose, link labels, spoiler contents, and `:emoji:` Unicode characters.
 pub fn extract_plain_text(input: &str) -> String {
     if input.trim().is_empty() {
         return String::new();
@@ -76,15 +115,24 @@ pub fn extract_plain_text(input: &str) -> String {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_GFM;
+        | Options::ENABLE_GFM
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
 
     let mut out = String::with_capacity(input.len());
     let mut in_code_block = false;
     let mut in_image = false;
+    let mut in_metadata = false;
     let mut skip_draft_action = false;
     let mut first_cell_in_row = true;
 
     for ev in Parser::new_ext(input, opts) {
+        if in_metadata {
+            if matches!(ev, Event::End(TagEnd::MetadataBlock(_))) {
+                in_metadata = false;
+            }
+            continue;
+        }
         if in_code_block {
             if matches!(ev, Event::End(TagEnd::CodeBlock)) {
                 in_code_block = false;
@@ -105,6 +153,9 @@ pub fn extract_plain_text(input: &str) -> String {
         }
 
         match ev {
+            Event::Start(Tag::MetadataBlock(_)) => {
+                in_metadata = true;
+            }
             Event::Start(Tag::CodeBlock(_)) => {
                 in_code_block = true;
             }
@@ -172,7 +223,9 @@ pub fn extract_toc(input: &str) -> Vec<TocEntry> {
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_GFM;
+        | Options::ENABLE_GFM
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
 
     let mut toc = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();

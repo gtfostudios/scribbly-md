@@ -27,11 +27,14 @@ use std::slice;
 
 use serde::Deserialize;
 
-pub use extract::{chunk_markdown, extract_plain_text, extract_toc, MarkdownChunk, TocEntry};
+pub use extract::{
+    chunk_markdown, extract_frontmatter, extract_plain_text, extract_toc, Frontmatter,
+    MarkdownChunk, TocEntry,
+};
 pub use normalize::normalize_markdown;
 
-/// Incremented when C-ABI surface changes (`2`: adds plain_text, toc_json, normalize, chunks_json).
-pub const SCRIBBLY_MD_ABI_VERSION: u32 = 2;
+/// Incremented when C-ABI surface changes (`3`: adds frontmatter_json + OutputStyle/math/wikilinks options).
+pub const SCRIBBLY_MD_ABI_VERSION: u32 = 3;
 
 /// Maximum input payload accepted over FFI/WASM (2 MiB) to guard worker memory.
 pub const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
@@ -42,9 +45,21 @@ pub struct MentionTarget {
     pub href: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputStyle {
+    /// Clean, minimal semantic HTML5 with no CSS framework utility classes.
+    Semantic,
+    /// Styled utility-class HTML with copyable code-block headers and styled callouts/tables.
+    #[default]
+    Utility,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct RenderOptions {
+    /// HTML output style: `"utility"` (default) or `"semantic"` (clean framework-free HTML5).
+    pub output_style: OutputStyle,
     /// Convert single `\n` soft breaks inside paragraphs to `<br>` (chat/forum default).
     pub soft_breaks: bool,
     /// Auto-embed standalone YouTube & X/Twitter URLs on their own line.
@@ -53,19 +68,30 @@ pub struct RenderOptions {
     pub autolink_urls: bool,
     /// Zero-JS server-side syntax highlighting on fenced code blocks.
     pub syntax_highlight: bool,
-    /// Emit deterministic `id="slug"` anchors on `<h1>`..`<h6>` (matches `extract_toc()` for Scrollspy).
+    /// Emit deterministic `id="slug"` anchors on `<h1>`..`<h6>` (matches `extract_toc()`).
     pub heading_ids: bool,
-    /// Permit safe external `http(s)://` images (false = forum attachments only, matching legacy policy).
+    /// Permit safe external `http(s)://` images (false = relative attachment paths only).
     pub allow_external_images: bool,
     /// Convert ASCII quotes/dashes to smart typographic punctuation.
     pub smart_punctuation: bool,
-    /// Pre-resolved lowercase username -> MentionTarget map passed from PHP (avoids FFI callbacks).
+    /// Parse and omit YAML (`---`) / TOML (`+++`) frontmatter blocks from HTML output.
+    pub frontmatter: bool,
+    /// Enable `$inline$` and `$$display$$` LaTeX math passthrough spans/divs.
+    pub math: bool,
+    /// Enable definition lists (`<dl>`, `<dt>`, `<dd>`).
+    pub definition_lists: bool,
+    /// Enable `~subscript~` and `^superscript^` tags.
+    pub sub_sup: bool,
+    /// Enable `[[Page]]` and `[[Page|Label]]` wikilinks.
+    pub wikilinks: bool,
+    /// Pre-resolved lowercase username -> MentionTarget map passed from callers (avoids FFI callbacks).
     pub mentions: HashMap<String, MentionTarget>,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
         Self {
+            output_style: OutputStyle::Utility,
             soft_breaks: true,
             auto_embeds: true,
             autolink_urls: true,
@@ -73,6 +99,11 @@ impl Default for RenderOptions {
             heading_ids: true,
             allow_external_images: false,
             smart_punctuation: false,
+            frontmatter: true,
+            math: false,
+            definition_lists: false,
+            sub_sup: false,
+            wikilinks: false,
             mentions: HashMap::new(),
         }
     }
@@ -230,6 +261,21 @@ pub unsafe extern "C" fn scribbly_md_chunks_json(
     })
 }
 
+/// Extract YAML (`---`) or TOML (`+++`) frontmatter as JSON (`null` when absent) via C-ABI.
+///
+/// # Safety
+/// - Caller guarantees valid input pointer and MUST call `scribbly_md_free(ptr, len)`.
+#[no_mangle]
+pub unsafe extern "C" fn scribbly_md_frontmatter_json(
+    input: *const c_char,
+    input_len: usize,
+) -> ScribblyMdResult {
+    run_c_abi(input, input_len, |md| {
+        let fm = extract_frontmatter(md);
+        serde_json::to_string(&fm).unwrap_or_else(|_| "null".to_string())
+    })
+}
+
 /// Free a buffer previously returned by any `scribbly_md_*` C-ABI function.
 ///
 /// # Safety
@@ -359,6 +405,19 @@ mod wasm_abi {
         input_len: usize,
     ) -> u32 {
         unsafe { run_wasm(input_ptr, input_len, normalize_markdown) }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn scribbly_md_wasm_frontmatter_json(
+        input_ptr: *const u8,
+        input_len: usize,
+    ) -> u32 {
+        unsafe {
+            run_wasm(input_ptr, input_len, |md| {
+                serde_json::to_string(&extract_frontmatter(md))
+                    .unwrap_or_else(|_| "null".to_string())
+            })
+        }
     }
 }
 
@@ -551,7 +610,7 @@ mod tests {
 
     #[test]
     fn c_abi_all_entrypoints_and_size_guard() {
-        assert_eq!(scribbly_md_abi_version(), 2);
+        assert_eq!(scribbly_md_abi_version(), 3);
         let input = "# Title\n\n**Hello** :rocket:";
         unsafe {
             let res = scribbly_md_render(
@@ -588,6 +647,59 @@ mod tests {
                 0,
             );
             assert_eq!(too_big.err, 3);
+
+            let fm_doc = "---\ntitle: Hello\n---\n\n# Body";
+            let fm = scribbly_md_frontmatter_json(fm_doc.as_ptr().cast::<c_char>(), fm_doc.len());
+            assert_eq!(fm.err, 0);
+            let fm_str =
+                std::str::from_utf8(slice::from_raw_parts(fm.ptr.cast::<u8>(), fm.len)).unwrap();
+            assert!(fm_str.contains("\"format\":\"yaml\""));
+            assert!(fm_str.contains("title: Hello"));
+            scribbly_md_free(fm.ptr, fm.len);
         }
+    }
+
+    #[test]
+    fn semantic_mode_frontmatter_math_wikilinks_and_anchors() {
+        let md = concat!(
+            "---\n",
+            "title: Spec\n",
+            "---\n\n",
+            "# Intro\n\n",
+            "Jump to [Details](#details) or [[Getting Started|Start Here]].\n\n",
+            "Inline math $a^2 + b^2 = c^2$ and ~sub~ and ^sup^.\n\n",
+            "$$\n\\sum_{i=1}^n i\n$$\n\n",
+            "Term\n: Definition body\n\n",
+            "```rust\nlet x = 1;\n```\n"
+        );
+        let opts = RenderOptions {
+            output_style: OutputStyle::Semantic,
+            soft_breaks: false,
+            math: true,
+            definition_lists: true,
+            sub_sup: true,
+            wikilinks: true,
+            ..Default::default()
+        };
+        let fm = extract_frontmatter(md).expect("yaml frontmatter");
+        assert_eq!(fm.format, "yaml");
+        assert!(fm.raw.contains("title: Spec"));
+
+        let html = render_markdown(md, &opts);
+        assert!(!html.contains("title: Spec"));
+        assert!(html.contains("<h1 id=\"intro\">Intro</h1>"));
+        assert!(html.contains("<a href=\"#details\">Details</a>"));
+        assert!(html.contains("<a href=\"getting-started\" class=\"wikilink\">Start Here</a>"));
+        assert!(html.contains("<span class=\"math math-inline\">a^2 + b^2 = c^2</span>"));
+        assert!(html.contains("<div class=\"math math-display\">"));
+        assert!(html.contains("<sub>sub</sub>"));
+        assert!(html.contains("<sup>sup</sup>"));
+        assert!(
+            html.contains("<dl>")
+                && html.contains("<dt>Term</dt>")
+                && html.contains("<dd>Definition body</dd>")
+        );
+        assert!(html.contains("<pre><code class=\"language-rust\">"));
+        assert!(!html.contains("code-block-container"));
     }
 }

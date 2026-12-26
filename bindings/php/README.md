@@ -1,6 +1,6 @@
 # scribbly-md PHP 8.2+ FFI Bindings
 
-Zero-dependency PHP 8.2 to 8.5 FFI wrapper (`Scribbly\Md\Markdown`) backed by `libscribbly_md.{so,dylib,dll}` (`SCRIBBLY_MD_ABI_VERSION = 2`).
+Zero-dependency PHP 8.2 to 8.5 FFI wrapper (`Scribbly\Md\Markdown`) backed by `libscribbly_md.{so,dylib,dll}` (`SCRIBBLY_MD_ABI_VERSION = 3`).
 
 ## Setup
 
@@ -14,6 +14,15 @@ For zero-overhead PHP-FPM preloading (recommended in production so `ffi.enable =
 1. Copy `scribbly_md_preload.h.example` to `/etc/php/8.5/scribbly_md_preload.h` (adjust the `FFI_LIB` path if needed).
 2. Add `-d ffi.preload=/etc/php/8.5/scribbly_md_preload.h` to your `php-fpm` unit or `php.ini`.
 3. `Scribbly\Md\Markdown` will automatically resolve `FFI::scope('scribbly_md')` first before falling back to `FFI::cdef()`.
+
+## Methods
+
+- `Markdown::render(string $markdown, array $options = []): ?string` (`output_style`: `'semantic'` or `'utility'`, `soft_breaks`, `syntax_highlight`, `math`, `definition_lists`, `sub_sup`, `wikilinks`, `frontmatter`, `mentions`, etc.)
+- `Markdown::frontmatter(string $markdown): ?array`
+- `Markdown::plainText(string $markdown): ?string`
+- `Markdown::toc(string $markdown): ?array`
+- `Markdown::normalize(string $markdown): ?string`
+- `Markdown::chunks(string $markdown, int $maxChars = 1200): ?array`
 
 ## Smoke Test
 

@@ -12,13 +12,13 @@ cargo build --release
 
 This produces:
 
-- Linux: `target/release/libscribbly_md.so`
-- macOS: `target/release/libscribbly_md.dylib`
-- Windows: `target/release/scribbly_md.dll`
+- CLI binary: `target/release/scribbly-md` (~837 KB)
+- Shared library: `target/release/libscribbly_md.so` (Linux, ~901 KB), `.dylib` (macOS), or `scribbly_md.dll` (Windows)
 
-Install the shared library and C header system-wide (Linux):
+Install system-wide on Linux:
 
 ```bash
+sudo install -m 0755 target/release/scribbly-md /usr/local/bin/scribbly-md
 sudo install -m 0755 target/release/libscribbly_md.so /usr/local/lib/libscribbly_md.so
 sudo install -m 0644 include/scribbly_md.h /usr/local/include/scribbly_md.h
 sudo ldconfig
@@ -30,7 +30,7 @@ Add `scribbly-md` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-scribbly-md = { git = "https://github.com/gtfostudios/scribbly-md" }
+scribbly-md = { git = "https://github.com/gtfostudios/scribbly-md", tag = "v0.3.0" }
 ```
 
 ## 3. PHP 8.2+ FFI Integration (`bindings/php/`)
@@ -55,15 +55,19 @@ Keep `ffi.enable = preload` in `php.ini` so arbitrary runtime `FFI::cdef()` stay
    `/usr/local/lib/libscribbly_md.so mr,`
 4. Reload `php-fpm`. `Scribbly\Md\Markdown` will automatically use `FFI::scope('scribbly_md')`.
 
-## 4. WebAssembly (`wasm32-unknown-unknown`)
+## 4. Syntax Highlighting CSS (`css/scribbly-hl.css`)
 
-`scribbly-md` exports a zero-dependency WASM ABI (`scribbly_md_wasm_*`) when compiled for `wasm32`:
+Include [`css/scribbly-hl.css`](css/scribbly-hl.css) in your page stylesheet (or define your own `--scribbly-hl-*` CSS custom properties) to style `.scribbly-hl-kw`, `.scribbly-hl-str`, `.scribbly-hl-com`, `.scribbly-hl-num`, `.scribbly-hl-fn`, `.scribbly-hl-type`, and `.scribbly-hl-attr` with zero client JavaScript.
+
+## 5. WebAssembly (`wasm32-unknown-unknown`)
+
+`scribbly-md` exports a zero-dependency WASM ABI (`scribbly_md_wasm_*`) and ships a browser ES module loader at [`bindings/wasm/scribbly-md.js`](bindings/wasm/scribbly-md.js):
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo build --release --target wasm32-unknown-unknown
+cargo build --release --lib --target wasm32-unknown-unknown
 ```
 
-## 5. Rollback
+## 6. Rollback
 
-Because the C ABI is versioned (`scribbly_md_abi_version() == 2`) and has no PHP-version-specific headers, rolling back is replacing `/usr/local/lib/libscribbly_md.so` with the previous artifact and reloading `php-fpm`.
+Because the C ABI is versioned (`scribbly_md_abi_version() == 3`) and has no PHP-version-specific headers, rolling back is replacing `/usr/local/lib/libscribbly_md.so` with the previous artifact and reloading `php-fpm`.

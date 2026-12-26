@@ -1,48 +1,67 @@
 # Benchmarks
 
-All measurements below compare `scribbly-md` (built on `pulldown-cmark` 0.13 with SIMD enabled, compiled as an 837 KB stripped `cdylib`) against a hand-rolled pure-PHP 8.5 regex Markdown parser on the same hardware.
+All measurements below were captured on real hardware with release-optimized binaries compiled from source.
 
 ## Test Environment
 
 - **Hardware:** Raspberry Pi 5 (ARM Cortex-A76 `aarch64`, 4 cores)
 - **OS:** Ubuntu Linux (`aarch64`)
-- **PHP:** PHP 8.5.4 NTS with Zend OPcache JIT and 32 MB APCu
-- **Rust Build:** `cargo build --release` with `-C target-cpu=cortex-a76`, `lto = "thin"`, `codegen-units = 1`
-- **PHP Integration:** `FFI::scope('scribbly_md')` preloaded via `ffi.preload` (single shared `.so` mapping across FPM workers)
+- **PHP:** PHP 8.5.4 NTS with Zend OPcache JIT
+- **Rust Build:** `cargo build --release` (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`)
+- **Competitors:**
+  - `comrak` 1.5.0 (`cargo build --release --bin comrak`)
+  - `md4c` 0.5.2 (`gcc -O3 -DNDEBUG`)
+  - `Parsedown` 1.7 (`setSafeMode(true)`)
 
-## Single-Core Latency (Microseconds, Lower Is Better)
+## 1. Native CLI: 1 MiB Document (948 KB, Tables + Code + Lists + Callouts)
 
-| Corpus Tier | Input Size | Iterations | Pure PHP p50 | Cold `scribbly-md` p50 (p99) | Cold Speedup | Warm APCu p50 (p99) | Warm Speedup |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| T1: Chat message (bold, spoiler, emoji, link) | 194 B | 2,000 | 22.1 us | **9.9 us** (18.4) | 2.2x | **1.1 us** (1.7) | 20.1x |
-| T2: Medium forum post (code, embeds, mentions) | 1,011 B | 500 | 169.5 us | **29.5 us** (98.9) | 5.7x | **3.5 us** (5.0) | 48.4x |
-| T3: GFM table stress (4 tables, 80-row grid) | 7,817 B | 250 | 4,209.6 us | **284.4 us** (455.1) | 14.8x | **10.9 us** (28.9) | 386.2x |
-| T4: Large OCR doc (36 sections, tables, JSON) | 22,982 B | 60 | 5,312.8 us | **637.3 us** (791.0) | 8.3x | **24.0 us** (37.4) | 221.4x |
-| T5: 50-message chat history loop | 10,873 B | 40 | 1,999.0 us | **592.8 us** (835.7) | 3.4x | **58.3 us** (85.3) | 34.3x |
-| T6: Adversarial ReDoS + XSS (nested `*`, 120-row table) | 5,435 B | 150 | 2,962.6 us | **244.5 us** (325.0) | 12.1x | **8.6 us** (15.4) | 344.5x |
+Measured with `/usr/bin/time -f "wall=%es user=%Us sys=%Ss max_rss=%M KB"` redirecting HTML to `/dev/null`.
 
-## Throughput & CPU Time
+| Engine | Wall Time | User CPU | Sys CPU | Peak RSS | Binary Size |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `scribbly-md` (semantic, no HL) | **0.02 s** | **0.01 s** | 0.00 s | **11.3 MB** | **837 KB** |
+| `scribbly-md` (semantic + built-in HL) | **0.02 s** | **0.01 s** | 0.00 s | **12.2 MB** | **837 KB** |
+| `scribbly-md` (utility + built-in HL) | **0.02 s** | **0.01 s** | 0.00 s | **14.5 MB** | **837 KB** |
+| `md4c` 0.5.2 (C, `--github`, no HL) | 0.01 s | 0.01 s | 0.00 s | 4.9 MB | 268 KB |
+| `comrak` 1.5 (Rust, `--gfm`, no HL) | 0.06 s | 0.04 s | 0.01 s | 25.1 MB | 4.2 MB |
+| `comrak` 1.5 (Rust, `--gfm`, `syntect` CSS HL) | 0.61 s | 0.59 s | 0.01 s | 30.2 MB | 4.2 MB |
 
-| Corpus Tier | Pure PHP MB/s | Cold `scribbly-md` MB/s | Warm APCu MB/s | Pure PHP CPU (ms) | Cold CPU (ms) | Warm CPU (ms) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| T1: Chat message | 8.22 | **17.47** | **139.83** | 45.0 | **21.2** | **2.6** |
-| T2: Medium forum post | 5.47 | **27.08** | **246.60** | 88.1 | **16.9** | **2.0** |
-| T3: GFM table stress | 1.75 | **24.77** | **626.15** | 1,062.4 | **74.1** | **3.0** |
-| T4: Large OCR doc | 4.12 | **33.53** | **906.32** | 318.7 | **39.1** | **1.5** |
-| T5: 50-message chat loop | 5.18 | **16.76** | **171.39** | 80.0 | **24.6** | **2.4** |
-| T6: Adversarial ReDoS + XSS | 1.75 | **20.00** | **562.80** | 444.6 | **38.0** | **1.4** |
-| **Total** | | | | **2,054.8 ms** | **217.2 ms** | **17.3 ms** |
+With syntax highlighting enabled on the same 948 KB document, `scribbly-md` finishes in **0.02 s** (`0.01 s` user CPU, `12.2 MB` RSS) versus `0.61 s` (`0.59 s` user CPU, `30.2 MB` RSS) for `comrak` with `syntect`.
 
-## Multi-Core & Memory Notes
+## 2. Native CLI: 10 MiB Stress Document (9.5 MB)
 
-- **4-worker parallel load (~12,000 document parses across 4 Cortex-A76 cores):** Cold Rust FFI finished in 475 ms wall time (versus 2,056.7 ms for a single PHP worker). With APCu warm, 4 concurrent workers finished in 84 ms.
-- **PHP-FPM worker memory:** Preloading `libscribbly_md.so` once in the `php-fpm` master process shares read-only `.text` and `.rodata` pages via Linux Copy-on-Write across all child workers, adding ~4 KB of private writable memory per worker.
-- **Trade-off:** For tiny 50-byte strings called once without FFI preloading, PHP's `FFI::cdef()` header-parsing overhead dominates. Always use `ffi.preload` in PHP-FPM so `FFI::scope('scribbly_md')` skips runtime header parsing.
+| Engine | Wall Time | Throughput | User + Sys CPU | Peak RSS |
+| :--- | ---: | ---: | ---: | ---: |
+| `scribbly-md` (semantic, no HL) | **0.19 s** | **50.0 MB/s** | 0.19 s | **77.4 MB** |
+| `scribbly-md` (semantic + built-in HL) | **0.21 s** | **45.2 MB/s** | 0.20 s | **83.8 MB** |
+| `md4c` 0.5.2 (C, `--github`, no HL) | 0.12 s | 79.0 MB/s | 0.11 s | 35.4 MB |
+| `comrak` 1.5 (Rust, `--gfm`, no HL) | 0.57 s | 16.7 MB/s | 0.56 s | 202.5 MB |
 
-## Reproducing Locally
+Because `scribbly-md` streams `O(paragraph)` instead of allocating a full document AST, Peak RSS on a 9.5 MB document stays at **77.4 MB** versus **202.5 MB** for `comrak` (2.6x lower RAM and 3.0x faster).
+
+## 3. PHP 8.5 In-Process: `scribbly-md` FFI vs `Parsedown 1.7`
+
+| Corpus | Iterations | `scribbly-md` (Semantic, no HL) | `scribbly-md` (Semantic + HL) | `scribbly-md` (Utility + HL) | `Parsedown 1.7` (safe) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Chat (132 B) | 2,000 | **6.8 us** p50 (18.0 MB/s) | **6.8 us** p50 (18.1 MB/s) | **7.0 us** p50 (17.6 MB/s) | 39.0 us p50 (3.2 MB/s) |
+| Medium (1.3 KB) | 500 | **27.4 us** p50 (44.5 MB/s) | **31.1 us** p50 (38.5 MB/s) | **31.6 us** p50 (39.0 MB/s) | 372.3 us p50 (3.3 MB/s) |
+| Large (94.8 KB) | 40 | **1.69 ms** p50 (54.5 MB/s) | **1.98 ms** p50 (45.9 MB/s) | **2.14 ms** p50 (42.8 MB/s) | 33.90 ms p50 (2.7 MB/s) |
+
+## 4. PHP-FPM Memory Sharing Notes
+
+- Preloading `libscribbly_md.so` once in the `php-fpm` master process via `ffi.preload` shares read-only `.text` and `.rodata` pages across all child workers via Linux Copy-on-Write, adding ~4 KB of private writable memory per worker.
+- **Trade-off:** For tiny 50-byte strings called once without `ffi.preload`, PHP's runtime `FFI::cdef()` header-parsing overhead dominates. Always use `ffi.preload` in PHP-FPM so `FFI::scope('scribbly_md')` skips runtime header parsing.
+
+## 5. Reproducing Locally
 
 ```bash
 cargo build --release
+
+# CLI timing and Peak RSS
+/usr/bin/time -f "wall=%es user=%Us sys=%Ss max_rss=%M KB" \
+  ./target/release/scribbly-md render --style semantic README.md > /dev/null
+
+# PHP FFI smoke test
 SCRIBBLY_MD_LIB=./target/release/libscribbly_md.so php bindings/php/tests/smoke.php
 ```
 

@@ -17,7 +17,7 @@ function assertTrue(bool $cond, string $msg): void
 }
 
 assertTrue(Markdown::isAvailable(), 'scribbly-md FFI loaded (' . (Markdown::resolvedLibraryPath() ?? 'none') . ')');
-assertTrue(Markdown::abiVersion() === Markdown::ABI_VERSION, 'ABI version === 2');
+assertTrue(Markdown::abiVersion() === Markdown::ABI_VERSION, 'ABI version === 3');
 
 $md = "# Guide\n\n> [!TIP]\n> Fast **Rust** Markdown :fire:\n\n## Code\n\n```rust\nfn main() { println!(\"ok\"); }\n```\n";
 $html = Markdown::render($md);
@@ -34,5 +34,12 @@ assertTrue(is_string($norm) && str_starts_with($norm, "## NoSpace\n\n") && str_e
 
 $chunks = Markdown::chunks($md, 500);
 assertTrue(is_array($chunks) && count($chunks) >= 2, 'chunks() produced heading-aware RAG chunks (' . count((array)$chunks) . ')');
+
+$fmDoc = "---\ntitle: Guide\n---\n\n# Semantic\n\nSee [Intro](#intro) and \$x^2\$.\n";
+$fm = Markdown::frontmatter($fmDoc);
+assertTrue(is_array($fm) && $fm['format'] === 'yaml' && str_contains($fm['raw'], 'title: Guide'), 'frontmatter() extracted YAML metadata block');
+
+$semHtml = Markdown::render($fmDoc, ['output_style' => 'semantic', 'math' => true, 'soft_breaks' => false]);
+assertTrue(is_string($semHtml) && !str_contains($semHtml, 'title: Guide') && str_contains($semHtml, '<h1 id="semantic">Semantic</h1>') && str_contains($semHtml, 'math-inline'), 'render() semantic mode stripped frontmatter and rendered math + anchor');
 
 echo "\nAll scribbly-md PHP FFI smoke tests passed!\n";

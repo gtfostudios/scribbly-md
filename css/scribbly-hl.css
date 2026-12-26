@@ -1,0 +1,30 @@
+/* scribbly-md reference WCAG-AA syntax highlighting palette (light + dark) */
+:root {
+  --scribbly-hl-kw: #7c3aed;
+  --scribbly-hl-str: #047857;
+  --scribbly-hl-com: #64748b;
+  --scribbly-hl-num: #b45309;
+  --scribbly-hl-fn: #1d4ed8;
+  --scribbly-hl-type: #0f766e;
+  --scribbly-hl-attr: #be185d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --scribbly-hl-kw: #c4b5fd;
+    --scribbly-hl-str: #6ee7b7;
+    --scribbly-hl-com: #94a3b8;
+    --scribbly-hl-num: #fcd34d;
+    --scribbly-hl-fn: #93c5fd;
+    --scribbly-hl-type: #5eead4;
+    --scribbly-hl-attr: #f9a8d4;
+  }
+}
+
+.scribbly-hl-kw   { color: var(--scribbly-hl-kw); font-weight: 600; }
+.scribbly-hl-str  { color: var(--scribbly-hl-str); }
+.scribbly-hl-com  { color: var(--scribbly-hl-com); font-style: italic; }
+.scribbly-hl-num  { color: var(--scribbly-hl-num); }
+.scribbly-hl-fn   { color: var(--scribbly-hl-fn); }
+.scribbly-hl-type { color: var(--scribbly-hl-type); }
+.scribbly-hl-attr { color: var(--scribbly-hl-attr); }

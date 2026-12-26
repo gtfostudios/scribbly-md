@@ -15,7 +15,7 @@ namespace Scribbly\Md;
  */
 final class Markdown
 {
-    public const int ABI_VERSION = 2;
+    public const int ABI_VERSION = 3;
 
     private const string CDEF = <<<'CDEF'
 typedef struct {
@@ -29,6 +29,7 @@ ScribblyMdResult scribbly_md_plain_text(const char *input, size_t input_len);
 ScribblyMdResult scribbly_md_toc_json(const char *input, size_t input_len);
 ScribblyMdResult scribbly_md_normalize(const char *input, size_t input_len);
 ScribblyMdResult scribbly_md_chunks_json(const char *input, size_t input_len, size_t max_chars);
+ScribblyMdResult scribbly_md_frontmatter_json(const char *input, size_t input_len);
 void scribbly_md_free(char *ptr, size_t len);
 CDEF;
 
@@ -152,6 +153,28 @@ CDEF;
             return null;
         }
         return self::consume($ffi, $ffi->scribbly_md_normalize($markdown, strlen($markdown)));
+    }
+
+    /**
+     * Extract leading YAML (`---`) or TOML (`+++`) frontmatter (`['format' => 'yaml'|'toml', 'raw' => string]`), or null if absent.
+     *
+     * @return array{format: string, raw: string}|null
+     */
+    public static function frontmatter(string $markdown): ?array
+    {
+        if (trim($markdown) === '') {
+            return null;
+        }
+        $ffi = self::getFfi();
+        if ($ffi === null) {
+            return null;
+        }
+        $json = self::consume($ffi, $ffi->scribbly_md_frontmatter_json($markdown, strlen($markdown)));
+        if ($json === null || $json === '' || $json === 'null') {
+            return null;
+        }
+        $decoded = json_decode($json, true, 16, JSON_THROW_ON_ERROR);
+        return is_array($decoded) ? $decoded : null;
     }
 
     /**

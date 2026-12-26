@@ -1,8 +1,8 @@
 [package]
 name = "scribbly-md"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "SIMD-accelerated Rust CommonMark + GFM Markdown engine with zero-JS syntax highlighting, TOC, OCR normalizer, and RAG chunker (rlib + C-ABI + PHP FFI + WASM)"
+description = "SIMD-accelerated Rust CommonMark + GFM Markdown engine with zero-JS syntax highlighting, frontmatter, math, TOC, OCR normalizer, and RAG chunker (rlib + C-ABI + PHP FFI + WASM + CLI)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/gtfostudios/scribbly-md"
 rust-version = "1.82"
@@ -11,7 +11,12 @@ rust-version = "1.82"
 name = "scribbly_md"
 crate-type = ["rlib", "cdylib"]
 
+[[bin]]
+name = "scribbly-md"
+path = "src/main.rs"
+
 [dependencies]
+memchr = "2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

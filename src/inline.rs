@@ -3,8 +3,10 @@
 //! verified `@mentions`, and inline bare `http(s)://` URL autolinking strictly inside text events
 //! (never inside code blocks, inline code, or active `<a>` links).
 
+use memchr::{memchr2, memchr3};
+
 use crate::emoji::lookup_shortcode;
-use crate::escape::{is_safe_url, push_escaped};
+use crate::escape::{is_safe_url, push_escaped, push_escaped_text};
 use crate::RenderOptions;
 
 pub const SPOILER_OPEN_HTML: &str = "<button type=\"button\" class=\"ui-spoiler\" data-spoiler-toggle=\"true\" aria-expanded=\"false\" aria-label=\"Reveal spoiler\" data-tooltip=\"Reveal spoiler\"><span class=\"ui-spoiler-text\">";
@@ -25,22 +27,20 @@ pub fn push_inline_text(
 ) {
     let bytes = text.as_bytes();
 
-    // Fast path: if none of our trigger bytes appear, jump straight to bulk HTML escaping.
+    // SIMD fast path: every `||spoiler||` has `|`, every `:emoji:` and `http(s)://` has `:`,
+    // every `@mention` has `@`, and every `[[wikilink]]` has `[`.
+    // Checking `:` instead of `h`/`H` skips scanning on >95% of English prose at NEON/AVX2 speed.
     let has_mention_map = !in_link && !opts.mentions.is_empty();
-    let check_urls = !in_link && opts.autolink_urls;
-    let mut needs_scan = false;
-    for &b in bytes {
-        if b == b'|'
-            || b == b':'
-            || (has_mention_map && b == b'@')
-            || (check_urls && (b == b'h' || b == b'H'))
-        {
-            needs_scan = true;
-            break;
-        }
-    }
+    let needs_scan = if has_mention_map {
+        memchr3(b'|', b':', b'@', bytes).is_some()
+            || (opts.wikilinks && !in_link && memchr::memchr(b'[', bytes).is_some())
+    } else if opts.wikilinks && !in_link {
+        memchr3(b'|', b':', b'[', bytes).is_some()
+    } else {
+        memchr2(b'|', b':', bytes).is_some()
+    };
     if !needs_scan {
-        push_escaped(out, text);
+        push_escaped_text(out, text);
         return;
     }
 
@@ -119,19 +119,40 @@ fn scan_segment(
             if prev_ok {
                 if let Some((end_idx, clean_url)) = try_match_bare_url(text, i) {
                     if i > plain_start {
-                        push_escaped(out, &text[plain_start..i]);
+                        push_escaped_text(out, &text[plain_start..i]);
                     }
                     out.push_str("<a href=\"");
                     push_escaped(out, clean_url);
-                    out.push_str(
-                        "\" class=\"text-accent hover:underline font-medium break-words\" target=\"_blank\" rel=\"noopener noreferrer\">",
-                    );
-                    push_escaped(out, clean_url);
+                    if opts.output_style == crate::OutputStyle::Semantic {
+                        out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">");
+                    } else {
+                        out.push_str(
+                            "\" class=\"text-accent hover:underline font-medium break-words\" target=\"_blank\" rel=\"noopener noreferrer\">",
+                        );
+                    }
+                    push_escaped_text(out, clean_url);
                     out.push_str("</a>");
                     i = end_idx;
                     plain_start = i;
                     continue;
                 }
+            }
+        }
+
+        // 2b. Optional [[Page]] or [[Page|Label]] wikilink
+        if !in_link && opts.wikilinks && b == b'[' && i + 1 < len && bytes[i + 1] == b'[' {
+            if let Some((end_idx, slug, label)) = try_match_wikilink(text, i) {
+                if i > plain_start {
+                    push_escaped_text(out, &text[plain_start..i]);
+                }
+                out.push_str("<a href=\"");
+                push_escaped(out, &slug);
+                out.push_str("\" class=\"wikilink\">");
+                push_escaped_text(out, label);
+                out.push_str("</a>");
+                i = end_idx;
+                plain_start = i;
+                continue;
             }
         }
 
@@ -179,8 +200,40 @@ fn scan_segment(
     }
 
     if plain_start < len {
-        push_escaped(out, &text[plain_start..]);
+        push_escaped_text(out, &text[plain_start..]);
     }
+}
+
+/// Match `[[Target]]` or `[[Target|Display Label]]` into `(end_idx, href_slug, label)`.
+fn try_match_wikilink(text: &str, start: usize) -> Option<(usize, String, &str)> {
+    let rest = &text[start + 2..];
+    let close_rel = rest.find("]]")?;
+    let inner = rest[..close_rel].trim();
+    if inner.is_empty() || inner.contains('\n') || inner.contains('[') {
+        return None;
+    }
+    let (target, label) = match inner.split_once('|') {
+        Some((t, l)) => (t.trim(), l.trim()),
+        None => (inner, inner),
+    };
+    if target.is_empty() || label.is_empty() {
+        return None;
+    }
+    let slug: String = target
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '/' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let clean_slug = slug.trim_matches('-').to_string();
+    if clean_slug.is_empty() {
+        return None;
+    }
+    Some((start + 2 + close_rel + 2, clean_slug, label))
 }
 
 #[inline]

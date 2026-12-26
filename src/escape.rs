@@ -1,6 +1,34 @@
-//! Fast HTML escaping and URL safety allowlist helpers.
+//! SIMD-accelerated HTML escaping and URL safety allowlist helpers.
 
-/// Escape `&`, `<`, `>`, `"`, `'` into HTML entities with bulk slice copies.
+use memchr::memchr3;
+
+/// Escape `&`, `<`, `>` in HTML body text using SIMD `memchr3` bulk slice copies.
+///
+/// Body text outside attributes does not require escaping `"` or `'`, allowing a single
+/// 3-byte NEON/AVX2 scan that skips clean prose at memory-bandwidth speed.
+#[inline]
+pub fn push_escaped_text(out: &mut String, input: &str) {
+    let bytes = input.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = memchr3(b'&', b'<', b'>', &bytes[start..]) {
+        let idx = start + rel;
+        if idx > start {
+            out.push_str(&input[start..idx]);
+        }
+        let esc = match bytes[idx] {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            _ => "&gt;",
+        };
+        out.push_str(esc);
+        start = idx + 1;
+    }
+    if start < bytes.len() {
+        out.push_str(&input[start..]);
+    }
+}
+
+/// Escape `&`, `<`, `>`, `"`, `'` into HTML entities (safe for both attributes and text).
 #[inline]
 pub fn push_escaped(out: &mut String, input: &str) {
     let bytes = input.as_bytes();
@@ -26,12 +54,16 @@ pub fn push_escaped(out: &mut String, input: &str) {
 }
 
 /// Allowlist check for rendered `<a href>` / `<img src>` URLs.
-/// Permits `http://`, `https://`, `mailto:`, or root-relative `/...` (rejecting protocol-relative `//`).
+/// Permits `#anchor`, root-relative `/...` (rejecting protocol-relative `//`),
+/// `http://`, `https://`, and `mailto:`.
 #[inline]
 pub fn is_safe_url(url: &str) -> bool {
     let u = url.trim();
     if u.is_empty() {
         return false;
+    }
+    if u.starts_with('#') {
+        return true;
     }
     if u.starts_with('/') && !u.starts_with("//") {
         return true;

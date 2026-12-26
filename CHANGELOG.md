@@ -4,6 +4,19 @@ All notable changes to `scribbly-md` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-26
+### Added
+- **Clean Semantic HTML5 Mode (`OutputStyle::Semantic`):** Framework-free HTML5 output alongside existing `"utility"` mode (cuts HTML output size by ~4x on large documents).
+- **Frontmatter Extraction (`extract_frontmatter`, C-ABI `scribbly_md_frontmatter_json`, PHP `Markdown::frontmatter()`, WASM `frontmatter()`):** Recognizes leading YAML (`---`) and TOML (`+++`) metadata blocks and omits them from HTML, plain text, and TOC output.
+- **Modern Markdown Extensions:** Opt-in LaTeX math passthrough (`$...$` and `$$...$$`), definition lists (`<dl>`/`<dt>`/`<dd>`), subscript/superscript (`~sub~`, `^sup^`), wikilinks (`[[Page]]`, `[[Page|Label]]`), and safe `#anchor` same-page links.
+- **Zero-Dependency CLI Binary (`scribbly-md`, ~837 KB):** `render`, `plain`, `toc`, `frontmatter`, `normalize`, and `chunks` subcommands reading from files or stdin.
+- **Turnkey Web Assets:** WCAG-AA light/dark stylesheet ([`css/scribbly-hl.css`](css/scribbly-hl.css)) and zero-dep ES module WASM loader ([`bindings/wasm/scribbly-md.js`](bindings/wasm/scribbly-md.js)).
+- **Head-to-Head Benchmarks:** Added reproducible ARM64 benchmarks against `comrak` 1.5, `md4c` 0.5.2, and `Parsedown` 1.7 in [`BENCHMARKS.md`](BENCHMARKS.md).
+
+### Changed
+- **SIMD Fast Paths:** Replaced the byte-by-byte inline pre-scan and HTML body escaping loops with SIMD `memchr2`/`memchr3` scanning (`src/inline.rs`, `src/escape.rs`), lifting PHP FFI throughput on 95 KB docs from 19.5 MB/s to 54.5 MB/s (2.8x faster).
+- Bumped C-ABI version to `SCRIBBLY_MD_ABI_VERSION = 3` (`include/scribbly_md.h`, `bindings/php/`).
+
 ## [0.2.0] - 2026-12-26
 ### Changed
 - Renamed project, crate, C-ABI symbols (`scribbly_md_*`), CSS syntax-highlighting tokens (`.scribbly-hl-*`), and PHP package (`gtfostudios/scribbly-md`, `Scribbly\Md\Markdown`) to `scribbly-md` for public GitHub release.

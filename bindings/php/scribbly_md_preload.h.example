@@ -13,4 +13,5 @@ ScribblyMdResult scribbly_md_plain_text(const char *input, size_t input_len);
 ScribblyMdResult scribbly_md_toc_json(const char *input, size_t input_len);
 ScribblyMdResult scribbly_md_normalize(const char *input, size_t input_len);
 ScribblyMdResult scribbly_md_chunks_json(const char *input, size_t input_len, size_t max_chars);
+ScribblyMdResult scribbly_md_frontmatter_json(const char *input, size_t input_len);
 void scribbly_md_free(char *ptr, size_t len);

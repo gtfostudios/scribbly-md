@@ -340,11 +340,18 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
         });
     }
 
-    // 2. Sub-split oversized sections on blank-line paragraph boundaries (never inside fences)
+    // 2. Sub-split oversized sections on blank-line paragraph boundaries (never inside fences;
+    //    giant GFM tables split strictly on row boundaries with repeated header + separator rows).
     let mut chunks = Vec::new();
     for sec in sections {
+        let breadcrumb = if sec.heading_path.is_empty() {
+            None
+        } else {
+            Some(sec.heading_path.join(" > "))
+        };
+
         if sec.body.chars().count() <= limit {
-            let plain = extract_plain_text(&sec.body);
+            let plain = prepend_breadcrumb(breadcrumb.as_deref(), &extract_plain_text(&sec.body));
             let char_len = sec.body.chars().count();
             chunks.push(MarkdownChunk {
                 index: chunks.len(),
@@ -357,12 +364,12 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
             continue;
         }
 
-        let blocks = split_fence_safe_blocks(&sec.body);
+        let blocks = split_fence_and_table_safe_blocks(&sec.body, limit);
         let mut acc = String::new();
         for blk in blocks {
             if !acc.is_empty() && acc.chars().count() + blk.chars().count() + 2 > limit {
                 let md = acc.trim().to_string();
-                let plain = extract_plain_text(&md);
+                let plain = prepend_breadcrumb(breadcrumb.as_deref(), &extract_plain_text(&md));
                 let char_len = md.chars().count();
                 chunks.push(MarkdownChunk {
                     index: chunks.len(),
@@ -381,7 +388,7 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
         }
         if !acc.trim().is_empty() {
             let md = acc.trim().to_string();
-            let plain = extract_plain_text(&md);
+            let plain = prepend_breadcrumb(breadcrumb.as_deref(), &extract_plain_text(&md));
             let char_len = md.chars().count();
             chunks.push(MarkdownChunk {
                 index: chunks.len(),
@@ -395,6 +402,74 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
     }
 
     chunks
+}
+
+fn prepend_breadcrumb(breadcrumb: Option<&str>, plain: &str) -> String {
+    match breadcrumb {
+        Some(bc) if !bc.is_empty() && !plain.starts_with(bc) => {
+            if plain.is_empty() {
+                bc.to_string()
+            } else {
+                format!("{bc}\n\n{plain}")
+            }
+        }
+        _ => plain.to_string(),
+    }
+}
+
+/// Split a section into fence-safe blocks, and if any single GFM table block exceeds `limit`,
+/// split it strictly on row boundaries while repeating the table header + delimiter rows.
+fn split_fence_and_table_safe_blocks(body: &str, limit: usize) -> Vec<String> {
+    let raw_blocks = split_fence_safe_blocks(body);
+    let mut out = Vec::with_capacity(raw_blocks.len());
+    for blk in raw_blocks {
+        if blk.chars().count() > limit {
+            if let Some(table_parts) = split_large_gfm_table(&blk, limit) {
+                out.extend(table_parts);
+                continue;
+            }
+        }
+        out.push(blk);
+    }
+    out
+}
+
+fn split_large_gfm_table(block: &str, limit: usize) -> Option<Vec<String>> {
+    let lines: Vec<&str> = block.lines().collect();
+    if lines.len() < 3 || !lines[0].contains('|') || !is_table_sep_row(lines[1]) {
+        return None;
+    }
+    let header_prefix = format!("{}\n{}", lines[0], lines[1]);
+    let mut parts = Vec::new();
+    let mut cur = header_prefix.clone();
+    let mut has_body_row = false;
+
+    for &row in &lines[2..] {
+        if has_body_row && cur.chars().count() + row.chars().count() + 1 > limit {
+            parts.push(cur);
+            cur = header_prefix.clone();
+        }
+        cur.push('\n');
+        cur.push_str(row);
+        has_body_row = true;
+    }
+    if has_body_row {
+        parts.push(cur);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts)
+    }
+}
+
+fn is_table_sep_row(line: &str) -> bool {
+    let t = line.trim();
+    !t.is_empty()
+        && t.contains('-')
+        && t.contains('|')
+        && t.bytes()
+            .all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'))
 }
 
 fn split_fence_safe_blocks(body: &str) -> Vec<String> {

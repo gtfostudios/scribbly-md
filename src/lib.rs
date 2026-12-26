@@ -31,10 +31,26 @@ pub use extract::{
     chunk_markdown, extract_frontmatter, extract_plain_text, extract_toc, Frontmatter,
     MarkdownChunk, TocEntry,
 };
+pub use highlight::{highlight_ranges, HighlightRange};
 pub use normalize::normalize_markdown;
 
-/// Incremented when C-ABI surface changes (`3`: adds frontmatter_json + OutputStyle/math/wikilinks options).
-pub const SCRIBBLY_MD_ABI_VERSION: u32 = 3;
+/// Incremented when C-ABI surface changes (`4`: adds zero-JSON `render_flags` bitmask + `highlight_ranges_json`).
+pub const SCRIBBLY_MD_ABI_VERSION: u32 = 4;
+
+// Bitmask flags for `scribbly_md_render_flags` (zero-JSON C-ABI / PHP FFI fast path)
+pub const SCRIBBLY_FLAG_SEMANTIC: u32 = 1 << 0;
+pub const SCRIBBLY_FLAG_SOFT_BREAKS: u32 = 1 << 1;
+pub const SCRIBBLY_FLAG_AUTO_EMBEDS: u32 = 1 << 2;
+pub const SCRIBBLY_FLAG_AUTOLINK_URLS: u32 = 1 << 3;
+pub const SCRIBBLY_FLAG_SYNTAX_HIGHLIGHT: u32 = 1 << 4;
+pub const SCRIBBLY_FLAG_HEADING_IDS: u32 = 1 << 5;
+pub const SCRIBBLY_FLAG_ALLOW_EXTERNAL_IMAGES: u32 = 1 << 6;
+pub const SCRIBBLY_FLAG_SMART_PUNCTUATION: u32 = 1 << 7;
+pub const SCRIBBLY_FLAG_FRONTMATTER: u32 = 1 << 8;
+pub const SCRIBBLY_FLAG_MATH: u32 = 1 << 9;
+pub const SCRIBBLY_FLAG_DEFINITION_LISTS: u32 = 1 << 10;
+pub const SCRIBBLY_FLAG_SUB_SUP: u32 = 1 << 11;
+pub const SCRIBBLY_FLAG_WIKILINKS: u32 = 1 << 12;
 
 /// Maximum input payload accepted over FFI/WASM (2 MiB) to guard worker memory.
 pub const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
@@ -86,6 +102,33 @@ pub struct RenderOptions {
     pub wikilinks: bool,
     /// Pre-resolved lowercase username -> MentionTarget map passed from callers (avoids FFI callbacks).
     pub mentions: HashMap<String, MentionTarget>,
+}
+
+impl RenderOptions {
+    /// Construct `RenderOptions` directly from a packed `SCRIBBLY_FLAG_*` bitmask (zero JSON parsing).
+    #[inline]
+    pub fn from_flags(flags: u32) -> Self {
+        Self {
+            output_style: if (flags & SCRIBBLY_FLAG_SEMANTIC) != 0 {
+                OutputStyle::Semantic
+            } else {
+                OutputStyle::Utility
+            },
+            soft_breaks: (flags & SCRIBBLY_FLAG_SOFT_BREAKS) != 0,
+            auto_embeds: (flags & SCRIBBLY_FLAG_AUTO_EMBEDS) != 0,
+            autolink_urls: (flags & SCRIBBLY_FLAG_AUTOLINK_URLS) != 0,
+            syntax_highlight: (flags & SCRIBBLY_FLAG_SYNTAX_HIGHLIGHT) != 0,
+            heading_ids: (flags & SCRIBBLY_FLAG_HEADING_IDS) != 0,
+            allow_external_images: (flags & SCRIBBLY_FLAG_ALLOW_EXTERNAL_IMAGES) != 0,
+            smart_punctuation: (flags & SCRIBBLY_FLAG_SMART_PUNCTUATION) != 0,
+            frontmatter: (flags & SCRIBBLY_FLAG_FRONTMATTER) != 0,
+            math: (flags & SCRIBBLY_FLAG_MATH) != 0,
+            definition_lists: (flags & SCRIBBLY_FLAG_DEFINITION_LISTS) != 0,
+            sub_sup: (flags & SCRIBBLY_FLAG_SUB_SUP) != 0,
+            wikilinks: (flags & SCRIBBLY_FLAG_WIKILINKS) != 0,
+            mentions: HashMap::new(),
+        }
+    }
 }
 
 impl Default for RenderOptions {
@@ -286,6 +329,47 @@ pub unsafe extern "C" fn scribbly_md_frontmatter_json(
     })
 }
 
+/// Render UTF-8 Markdown into HTML via zero-JSON bitmask flags (`SCRIBBLY_FLAG_*`).
+/// Eliminates JSON serialization/deserialization overhead on hot FFI paths (e.g. PHP 8.2+ FFI).
+///
+/// # Safety
+/// - Caller guarantees valid input pointer and MUST call `scribbly_md_free(ptr, len)`.
+#[no_mangle]
+pub unsafe extern "C" fn scribbly_md_render_flags(
+    input: *const c_char,
+    input_len: usize,
+    flags: u32,
+) -> ScribblyMdResult {
+    run_c_abi(input, input_len, |md| {
+        let opts = RenderOptions::from_flags(flags);
+        render_markdown(md, &opts)
+    })
+}
+
+/// Extract syntax-highlight token byte ranges as JSON for the CSS Custom Highlight API.
+///
+/// # Safety
+/// - Caller guarantees valid `lang` and `code` pointers and MUST call `scribbly_md_free(ptr, len)`.
+#[no_mangle]
+pub unsafe extern "C" fn scribbly_md_highlight_ranges_json(
+    lang: *const c_char,
+    lang_len: usize,
+    code: *const c_char,
+    code_len: usize,
+) -> ScribblyMdResult {
+    run_c_abi(code, code_len, |code_str| {
+        let lang_str = if !lang.is_null() && lang_len > 0 {
+            // SAFETY: caller guarantees `lang` is valid for `lang_len` readable bytes.
+            let lb = unsafe { slice::from_raw_parts(lang.cast::<u8>(), lang_len) };
+            String::from_utf8_lossy(lb)
+        } else {
+            std::borrow::Cow::Borrowed("")
+        };
+        let ranges = highlight_ranges(lang_str.as_ref(), code_str);
+        serde_json::to_string(&ranges).unwrap_or_else(|_| "[]".to_string())
+    })
+}
+
 /// Free a buffer previously returned by any `scribbly_md_*` C-ABI function.
 ///
 /// # Safety
@@ -384,6 +468,20 @@ mod wasm_abi {
                 } else {
                     RenderOptions::default()
                 };
+                render_markdown(md, &opts)
+            })
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn scribbly_md_wasm_render_flags(
+        input_ptr: *const u8,
+        input_len: usize,
+        flags: u32,
+    ) -> u32 {
+        unsafe {
+            run_wasm(input_ptr, input_len, |md| {
+                let opts = RenderOptions::from_flags(flags);
                 render_markdown(md, &opts)
             })
         }
@@ -620,7 +718,7 @@ mod tests {
 
     #[test]
     fn c_abi_all_entrypoints_and_size_guard() {
-        assert_eq!(scribbly_md_abi_version(), 3);
+        assert_eq!(scribbly_md_abi_version(), 4);
         let input = "# Title\n\n**Hello** :rocket:";
         unsafe {
             let res = scribbly_md_render(
@@ -711,5 +809,97 @@ mod tests {
         );
         assert!(html.contains("<pre><code class=\"language-rust\">"));
         assert!(!html.contains("code-block-container"));
+    }
+
+    #[test]
+    fn adversarial_linear_time_dos_immunity() {
+        let mut payload = String::with_capacity(60_000);
+        for _ in 0..4_000 {
+            payload.push_str("*a* ");
+        }
+        payload.push_str("\n\n");
+        for _ in 0..10_000 {
+            payload.push_str("[[");
+        }
+        payload.push_str("\n\n");
+        for _ in 0..10_000 {
+            payload.push_str("||");
+        }
+        let opts = RenderOptions {
+            output_style: OutputStyle::Semantic,
+            wikilinks: true,
+            ..Default::default()
+        };
+        let t0 = std::time::Instant::now();
+        let html = render_markdown(&payload, &opts);
+        let elapsed = t0.elapsed();
+        assert!(!html.is_empty());
+        assert!(
+            elapsed.as_millis() < 250,
+            "adversarial input took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn rag_chunking_repeats_table_headers_and_prepends_breadcrumbs() {
+        let mut md = String::from("# Finance\n\n## Q4 Report\n\n| Item | Value |\n| --- | --- |\n");
+        for i in 0..25 {
+            md.push_str(&format!("| Row number {i:02} description | ${i}00.00 |\n"));
+        }
+        let chunks = chunk_markdown(&md, 300);
+        let table_chunks: Vec<_> = chunks
+            .iter()
+            .filter(|c| c.heading_id.as_deref() == Some("q4-report"))
+            .collect();
+        assert!(
+            table_chunks.len() >= 2,
+            "expected table to split into >=2 chunks"
+        );
+        for ch in table_chunks {
+            assert!(
+                ch.markdown.contains("| Item | Value |\n| --- | --- |"),
+                "every split table chunk must repeat header + delimiter"
+            );
+            assert!(
+                ch.plain_text.starts_with("Finance > Q4 Report"),
+                "plain_text must prepend heading breadcrumb"
+            );
+        }
+    }
+
+    #[test]
+    fn ocr_normalizer_expands_ligatures_nbsp_and_dehyphenates() {
+        let raw = "The\u{00a0}ef\u{fb01}cient\u{200b} docu-\nment \u{fb02}ows cleanly.\n\n```rust\nlet x = \"docu-\nment\";\n```";
+        let norm = normalize_markdown(raw);
+        assert!(norm.contains("The efficient document flows cleanly."));
+        // Code blocks must remain verbatim
+        assert!(norm.contains("\"docu-\nment\""));
+    }
+
+    #[test]
+    fn highlight_ranges_and_flags_c_abi() {
+        let code = "pub fn add(a: i32) -> i32 { 42 }";
+        let ranges = highlight_ranges("rust", code);
+        assert!(ranges
+            .iter()
+            .any(|r| r.kind == "kw" && &code[r.start..r.end] == "pub"));
+        assert!(ranges
+            .iter()
+            .any(|r| r.kind == "fn" && &code[r.start..r.end] == "add"));
+        assert!(ranges
+            .iter()
+            .any(|r| r.kind == "num" && &code[r.start..r.end] == "42"));
+
+        let md = "# Fast\n\n$x^2$";
+        let flags = SCRIBBLY_FLAG_SEMANTIC | SCRIBBLY_FLAG_HEADING_IDS | SCRIBBLY_FLAG_MATH;
+        unsafe {
+            let res = scribbly_md_render_flags(md.as_ptr().cast::<c_char>(), md.len(), flags);
+            assert_eq!(res.err, 0);
+            let out =
+                std::str::from_utf8(slice::from_raw_parts(res.ptr.cast::<u8>(), res.len)).unwrap();
+            assert!(out.contains("<h1 id=\"fast\">Fast</h1>"));
+            assert!(out.contains("<span class=\"math math-inline\">x^2</span>"));
+            scribbly_md_free(res.ptr, res.len);
+        }
     }
 }

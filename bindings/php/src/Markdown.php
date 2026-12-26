@@ -15,7 +15,28 @@ namespace Scribbly\Md;
  */
 final class Markdown
 {
-    public const int ABI_VERSION = 3;
+    public const int ABI_VERSION = 4;
+
+    public const int FLAG_SEMANTIC              = 1 << 0;
+    public const int FLAG_SOFT_BREAKS           = 1 << 1;
+    public const int FLAG_AUTO_EMBEDS           = 1 << 2;
+    public const int FLAG_AUTOLINK_URLS         = 1 << 3;
+    public const int FLAG_SYNTAX_HIGHLIGHT      = 1 << 4;
+    public const int FLAG_HEADING_IDS           = 1 << 5;
+    public const int FLAG_ALLOW_EXTERNAL_IMAGES = 1 << 6;
+    public const int FLAG_SMART_PUNCTUATION     = 1 << 7;
+    public const int FLAG_FRONTMATTER           = 1 << 8;
+    public const int FLAG_MATH                  = 1 << 9;
+    public const int FLAG_DEFINITION_LISTS      = 1 << 10;
+    public const int FLAG_SUB_SUP               = 1 << 11;
+    public const int FLAG_WIKILINKS             = 1 << 12;
+
+    private const int DEFAULT_FLAGS = self::FLAG_SOFT_BREAKS
+        | self::FLAG_AUTO_EMBEDS
+        | self::FLAG_AUTOLINK_URLS
+        | self::FLAG_SYNTAX_HIGHLIGHT
+        | self::FLAG_HEADING_IDS
+        | self::FLAG_FRONTMATTER;
 
     private const string CDEF = <<<'CDEF'
 typedef struct {
@@ -25,11 +46,13 @@ typedef struct {
 } ScribblyMdResult;
 uint32_t scribbly_md_abi_version(void);
 ScribblyMdResult scribbly_md_render(const char *input, size_t input_len, const char *opts_json, size_t opts_len);
+ScribblyMdResult scribbly_md_render_flags(const char *input, size_t input_len, uint32_t flags);
 ScribblyMdResult scribbly_md_plain_text(const char *input, size_t input_len);
 ScribblyMdResult scribbly_md_toc_json(const char *input, size_t input_len);
 ScribblyMdResult scribbly_md_normalize(const char *input, size_t input_len);
 ScribblyMdResult scribbly_md_chunks_json(const char *input, size_t input_len, size_t max_chars);
 ScribblyMdResult scribbly_md_frontmatter_json(const char *input, size_t input_len);
+ScribblyMdResult scribbly_md_highlight_ranges_json(const char *lang, size_t lang_len, const char *code, size_t code_len);
 void scribbly_md_free(char *ptr, size_t len);
 CDEF;
 
@@ -93,14 +116,79 @@ CDEF;
         if ($ffi === null) {
             return null;
         }
-        $optsJson = $options === [] ? null : json_encode($options, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        // Zero-JSON bitmask fast path whenever no `mentions` map is supplied
+        if (!isset($options['mentions']) || $options['mentions'] === []) {
+            $flags = self::packFlags($options);
+            return self::consume($ffi, $ffi->scribbly_md_render_flags($markdown, strlen($markdown), $flags));
+        }
+        $optsJson = json_encode($options, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $res = $ffi->scribbly_md_render(
             $markdown,
             strlen($markdown),
             $optsJson,
-            $optsJson !== null ? strlen($optsJson) : 0
+            strlen($optsJson)
         );
         return self::consume($ffi, $res);
+    }
+
+    /**
+     * Extract syntax-highlight byte ranges for use with the CSS Custom Highlight API.
+     *
+     * @return list<array{start: int, end: int, kind: string}>|null
+     */
+    public static function highlightRanges(string $lang, string $code): ?array
+    {
+        if ($code === '') {
+            return [];
+        }
+        $ffi = self::getFfi();
+        if ($ffi === null) {
+            return null;
+        }
+        $json = self::consume($ffi, $ffi->scribbly_md_highlight_ranges_json($lang, strlen($lang), $code, strlen($code)));
+        if ($json === null) {
+            return null;
+        }
+        $decoded = json_decode($json, true, 16, JSON_THROW_ON_ERROR);
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    private static function packFlags(array $options): int
+    {
+        if ($options === []) {
+            return self::DEFAULT_FLAGS;
+        }
+        $flags = self::DEFAULT_FLAGS;
+        if (($options['output_style'] ?? 'utility') === 'semantic') {
+            $flags |= self::FLAG_SEMANTIC;
+        }
+        $map = [
+            'soft_breaks' => self::FLAG_SOFT_BREAKS,
+            'auto_embeds' => self::FLAG_AUTO_EMBEDS,
+            'autolink_urls' => self::FLAG_AUTOLINK_URLS,
+            'syntax_highlight' => self::FLAG_SYNTAX_HIGHLIGHT,
+            'heading_ids' => self::FLAG_HEADING_IDS,
+            'allow_external_images' => self::FLAG_ALLOW_EXTERNAL_IMAGES,
+            'smart_punctuation' => self::FLAG_SMART_PUNCTUATION,
+            'frontmatter' => self::FLAG_FRONTMATTER,
+            'math' => self::FLAG_MATH,
+            'definition_lists' => self::FLAG_DEFINITION_LISTS,
+            'sub_sup' => self::FLAG_SUB_SUP,
+            'wikilinks' => self::FLAG_WIKILINKS,
+        ];
+        foreach ($map as $key => $bit) {
+            if (array_key_exists($key, $options)) {
+                if ((bool)$options[$key]) {
+                    $flags |= $bit;
+                } else {
+                    $flags &= ~$bit;
+                }
+            }
+        }
+        return $flags;
     }
 
     /**

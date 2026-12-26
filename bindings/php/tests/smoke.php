@@ -17,7 +17,7 @@ function assertTrue(bool $cond, string $msg): void
 }
 
 assertTrue(Markdown::isAvailable(), 'scribbly-md FFI loaded (' . (Markdown::resolvedLibraryPath() ?? 'none') . ')');
-assertTrue(Markdown::abiVersion() === Markdown::ABI_VERSION, 'ABI version === 3');
+assertTrue(Markdown::abiVersion() === Markdown::ABI_VERSION, 'ABI version === 4');
 
 $md = "# Guide\n\n> [!TIP]\n> Fast **Rust** Markdown :fire:\n\n## Code\n\n```rust\nfn main() { println!(\"ok\"); }\n```\n";
 $html = Markdown::render($md);
@@ -41,5 +41,8 @@ assertTrue(is_array($fm) && $fm['format'] === 'yaml' && str_contains($fm['raw'],
 
 $semHtml = Markdown::render($fmDoc, ['output_style' => 'semantic', 'math' => true, 'soft_breaks' => false]);
 assertTrue(is_string($semHtml) && !str_contains($semHtml, 'title: Guide') && str_contains($semHtml, '<h1 id="semantic">Semantic</h1>') && str_contains($semHtml, 'math-inline'), 'render() semantic mode stripped frontmatter and rendered math + anchor');
+
+$ranges = Markdown::highlightRanges('rust', 'pub fn add() -> u32 { 42 }');
+assertTrue(is_array($ranges) && count($ranges) >= 3 && $ranges[0]['kind'] === 'kw', 'highlightRanges() returned token byte offsets (' . count((array)$ranges) . ')');
 
 echo "\nAll scribbly-md PHP FFI smoke tests passed!\n";

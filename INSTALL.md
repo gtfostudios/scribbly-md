@@ -30,7 +30,7 @@ Add `scribbly-md` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-scribbly-md = { git = "https://github.com/gtfostudios/scribbly-md", tag = "v0.3.0" }
+scribbly-md = { git = "https://github.com/gtfostudios/scribbly-md", tag = "v0.4.0" }
 ```
 
 ## 3. PHP 8.2+ FFI Integration (`bindings/php/`)
@@ -59,15 +59,16 @@ Keep `ffi.enable = preload` in `php.ini` so arbitrary runtime `FFI::cdef()` stay
 
 Include [`css/scribbly-hl.css`](css/scribbly-hl.css) in your page stylesheet (or define your own `--scribbly-hl-*` CSS custom properties) to style `.scribbly-hl-kw`, `.scribbly-hl-str`, `.scribbly-hl-com`, `.scribbly-hl-num`, `.scribbly-hl-fn`, `.scribbly-hl-type`, and `.scribbly-hl-attr` with zero client JavaScript.
 
-## 5. WebAssembly (`wasm32-unknown-unknown`)
+## 5. WebAssembly (`wasm32-unknown-unknown` + SIMD128)
 
-`scribbly-md` exports a zero-dependency WASM ABI (`scribbly_md_wasm_*`) and ships a browser ES module loader at [`bindings/wasm/scribbly-md.js`](bindings/wasm/scribbly-md.js):
+`scribbly-md` exports a zero-dependency WASM ABI (`scribbly_md_wasm_*`) and ships a browser ES module loader at [`bindings/wasm/scribbly-md.js`](bindings/wasm/scribbly-md.js) that reuses a persistent linear-memory input buffer across calls (call `md.dispose()` when tearing down):
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo build --release --lib --target wasm32-unknown-unknown
+# Enable WebAssembly SIMD128 (supported in Chrome, Firefox, Safari, Node, Deno) for 2x to 4x faster scanning:
+RUSTFLAGS="-C target-feature=+simd128" cargo build --release --lib --target wasm32-unknown-unknown
 ```
 
 ## 6. Rollback
 
-Because the C ABI is versioned (`scribbly_md_abi_version() == 3`) and has no PHP-version-specific headers, rolling back is replacing `/usr/local/lib/libscribbly_md.so` with the previous artifact and reloading `php-fpm`.
+Because the C ABI is versioned (`scribbly_md_abi_version() == 4`) and has no PHP-version-specific headers, rolling back is replacing `/usr/local/lib/libscribbly_md.so` with the previous artifact and reloading `php-fpm`.

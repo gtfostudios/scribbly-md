@@ -11,7 +11,7 @@ Please report security issues privately through GitHub Security Advisories on th
 - **Raw HTML is always escaped:** Inline and block raw HTML events from `pulldown-cmark` are HTML-escaped rather than passed through to the DOM.
 - **Strict URL allowlisting:** Links and images reject `javascript:`, `data:`, `vbscript:`, and other non-allowlisted schemes. External images are disabled by default (`allow_external_images: false`).
 - **Hard 2 MiB input ceiling:** C-ABI and WASM entrypoints reject inputs larger than `MAX_INPUT_BYTES` (2 MiB) with error code `3`, protecting worker processes from paste bombs.
-- **Zero regex backtracking:** Parsing and syntax highlighting run in linear time (`pulldown-cmark` + byte-level lexer with a 64 KiB per-block highlight cap), preventing ReDoS stalls.
+- **Zero regex backtracking & strict O(n) inline bounds:** Parsing, syntax highlighting (64 KiB per-block cap), and inline extension scanning (single reverse-pass spoiler lookup and short-circuited wikilink/spoiler delimiters) run in linear time, verified by adversarial DoS regression tests in `cargo test`.
 - **Panic isolation across FFI:** Every `extern "C"` entrypoint wraps execution in `std::panic::catch_unwind` and returns error code `2` instead of unwinding across the C ABI.
 - **Hardened PHP-FPM deployment:** Designed to run under `ffi.enable = preload` (`FFI::scope('scribbly_md')`) so web workers never need general runtime `FFI::cdef()` privileges.
 

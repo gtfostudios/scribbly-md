@@ -68,6 +68,9 @@ fn scan_segment(
     let len = bytes.len();
     let mut i = 0usize;
     let mut plain_start = 0usize;
+    // Short-circuit guards to keep unclosed `||` or `[[` strictly O(n) against DoS payloads.
+    let mut no_more_spoilers = false;
+    let mut no_more_wikilinks = false;
 
     while i < len {
         let b = bytes[i];
@@ -85,31 +88,36 @@ fn scan_segment(
                 plain_start = i;
                 continue;
             }
-            if let Some(close_rel) = find_spoiler_close(&text[i + 2..]) {
-                // Self-contained spoiler within this single text slice: ||hidden text||
-                let inner = &text[i + 2..i + 2 + close_rel];
-                if !inner.is_empty() {
-                    if i > plain_start {
-                        push_escaped(out, &text[plain_start..i]);
+            if !no_more_spoilers {
+                if let Some(close_rel) = find_spoiler_close(&text[i + 2..]) {
+                    // Self-contained spoiler within this single text slice: ||hidden text||
+                    let inner = &text[i + 2..i + 2 + close_rel];
+                    if !inner.is_empty() {
+                        if i > plain_start {
+                            push_escaped(out, &text[plain_start..i]);
+                        }
+                        out.push_str(SPOILER_OPEN_HTML);
+                        let mut dummy = false;
+                        scan_segment(out, inner, opts, in_link, false, &mut dummy, false);
+                        out.push_str(SPOILER_CLOSE_HTML);
+                        i = i + 2 + close_rel + 2;
+                        plain_start = i;
+                        continue;
                     }
-                    out.push_str(SPOILER_OPEN_HTML);
-                    let mut dummy = false;
-                    scan_segment(out, inner, opts, in_link, false, &mut dummy, false);
-                    out.push_str(SPOILER_CLOSE_HTML);
-                    i = i + 2 + close_rel + 2;
-                    plain_start = i;
-                    continue;
+                } else {
+                    no_more_spoilers = true;
+                    if has_later_spoiler_delim {
+                        // Cross-event rich spoiler (e.g. ||**bold** secret||): open here, close in later Text
+                        if i > plain_start {
+                            push_escaped(out, &text[plain_start..i]);
+                        }
+                        out.push_str(SPOILER_OPEN_HTML);
+                        *spoiler_open = true;
+                        i += 2;
+                        plain_start = i;
+                        continue;
+                    }
                 }
-            } else if has_later_spoiler_delim {
-                // Cross-event rich spoiler (e.g. ||**bold** secret||): open here, close in later Text
-                if i > plain_start {
-                    push_escaped(out, &text[plain_start..i]);
-                }
-                out.push_str(SPOILER_OPEN_HTML);
-                *spoiler_open = true;
-                i += 2;
-                plain_start = i;
-                continue;
             }
         }
 
@@ -140,19 +148,31 @@ fn scan_segment(
         }
 
         // 2b. Optional [[Page]] or [[Page|Label]] wikilink
-        if !in_link && opts.wikilinks && b == b'[' && i + 1 < len && bytes[i + 1] == b'[' {
-            if let Some((end_idx, slug, label)) = try_match_wikilink(text, i) {
-                if i > plain_start {
-                    push_escaped_text(out, &text[plain_start..i]);
+        if !in_link
+            && !no_more_wikilinks
+            && opts.wikilinks
+            && b == b'['
+            && i + 1 < len
+            && bytes[i + 1] == b'['
+        {
+            match try_match_wikilink(text, i) {
+                WikilinkMatch::Matched(end_idx, slug, label) => {
+                    if i > plain_start {
+                        push_escaped_text(out, &text[plain_start..i]);
+                    }
+                    out.push_str("<a href=\"");
+                    push_escaped(out, &slug);
+                    out.push_str("\" class=\"wikilink\">");
+                    push_escaped_text(out, label);
+                    out.push_str("</a>");
+                    i = end_idx;
+                    plain_start = i;
+                    continue;
                 }
-                out.push_str("<a href=\"");
-                push_escaped(out, &slug);
-                out.push_str("\" class=\"wikilink\">");
-                push_escaped_text(out, label);
-                out.push_str("</a>");
-                i = end_idx;
-                plain_start = i;
-                continue;
+                WikilinkMatch::NoClosingDelim => {
+                    no_more_wikilinks = true;
+                }
+                WikilinkMatch::Invalid => {}
             }
         }
 
@@ -204,20 +224,28 @@ fn scan_segment(
     }
 }
 
+enum WikilinkMatch<'a> {
+    Matched(usize, String, &'a str),
+    NoClosingDelim,
+    Invalid,
+}
+
 /// Match `[[Target]]` or `[[Target|Display Label]]` into `(end_idx, href_slug, label)`.
-fn try_match_wikilink(text: &str, start: usize) -> Option<(usize, String, &str)> {
+fn try_match_wikilink(text: &str, start: usize) -> WikilinkMatch<'_> {
     let rest = &text[start + 2..];
-    let close_rel = rest.find("]]")?;
+    let Some(close_rel) = rest.find("]]") else {
+        return WikilinkMatch::NoClosingDelim;
+    };
     let inner = rest[..close_rel].trim();
     if inner.is_empty() || inner.contains('\n') || inner.contains('[') {
-        return None;
+        return WikilinkMatch::Invalid;
     }
     let (target, label) = match inner.split_once('|') {
         Some((t, l)) => (t.trim(), l.trim()),
         None => (inner, inner),
     };
     if target.is_empty() || label.is_empty() {
-        return None;
+        return WikilinkMatch::Invalid;
     }
     let slug: String = target
         .chars()
@@ -231,9 +259,9 @@ fn try_match_wikilink(text: &str, start: usize) -> Option<(usize, String, &str)>
         .collect();
     let clean_slug = slug.trim_matches('-').to_string();
     if clean_slug.is_empty() {
-        return None;
+        return WikilinkMatch::Invalid;
     }
-    Some((start + 2 + close_rel + 2, clean_slug, label))
+    WikilinkMatch::Matched(start + 2 + close_rel + 2, clean_slug, label)
 }
 
 #[inline]

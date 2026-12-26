@@ -15,11 +15,43 @@ pub fn normalize_markdown(input: &str) -> String {
         return String::new();
     }
 
-    // 1. Line-end normalization (single allocation only if \r is present)
-    let owned_lf;
-    let src = if stripped.contains('\r') {
-        owned_lf = stripped.replace("\r\n", "\n").replace('\r', "\n");
-        owned_lf.as_str()
+    // 1. Line-end & OCR Unicode normalization (single allocation only if needed):
+    //    normalizes CRLF/CR -> LF, expands PDF ligatures (fi/fl/ff/ffi/ffl), replaces NBSP
+    //    with regular spaces, and strips zero-width invisible characters.
+    let owned_clean;
+    let needs_preclean = stripped.contains('\r')
+        || stripped.contains('\u{00a0}')
+        || stripped.contains('\u{200b}')
+        || stripped.contains('\u{200c}')
+        || stripped.contains('\u{200d}')
+        || stripped.contains('\u{fb00}')
+        || stripped.contains('\u{fb01}')
+        || stripped.contains('\u{fb02}')
+        || stripped.contains('\u{fb03}')
+        || stripped.contains('\u{fb04}');
+    let src = if needs_preclean {
+        let mut s = String::with_capacity(stripped.len());
+        let mut chars = stripped.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    s.push('\n');
+                }
+                '\u{00a0}' => s.push(' '),
+                '\u{200b}' | '\u{200c}' | '\u{200d}' => {}
+                '\u{fb00}' => s.push_str("ff"),
+                '\u{fb01}' => s.push_str("fi"),
+                '\u{fb02}' => s.push_str("fl"),
+                '\u{fb03}' => s.push_str("ffi"),
+                '\u{fb04}' => s.push_str("ffl"),
+                other => s.push(other),
+            }
+        }
+        owned_clean = s;
+        owned_clean.as_str()
     } else {
         stripped
     };
@@ -81,6 +113,26 @@ pub fn normalize_markdown(input: &str) -> String {
             continue;
         }
         blank_run = 0;
+
+        // Safe OCR soft-hyphen de-hyphenation: rejoin `docu-\nment` when the next line starts
+        // with a lowercase ASCII letter (outside code fences, tables, headings, and lists).
+        if i + 1 < n
+            && is_ocr_hyphen_wrap(line, raw_lines[i + 1])
+            && !looks_like_table_row(line)
+            && !trimmed_start.starts_with('#')
+        {
+            let mut merged = line.trim_end().trim_end_matches('-').to_string();
+            let mut next_idx = i + 1;
+            merged.push_str(raw_lines[next_idx].trim_start());
+            while next_idx + 1 < n && is_ocr_hyphen_wrap(&merged, raw_lines[next_idx + 1]) {
+                merged = merged.trim_end().trim_end_matches('-').to_string();
+                next_idx += 1;
+                merged.push_str(raw_lines[next_idx].trim_start());
+            }
+            out_lines.push(merged);
+            i = next_idx + 1;
+            continue;
+        }
 
         // Detect and repair contiguous pipe-table blocks (header + separator + body rows)
         if i + 1 < n && looks_like_table_row(line) && looks_like_table_sep(raw_lines[i + 1]) {
@@ -239,4 +291,22 @@ fn fix_missing_heading_space(line: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// True when `line` ends with `<letter>-` (a soft OCR line-wrap hyphen, not `--` or list bullet)
+/// and `next_line` begins with a lowercase ASCII letter.
+fn is_ocr_hyphen_wrap(line: &str, next_line: &str) -> bool {
+    let t = line.trim_end();
+    let bytes = t.as_bytes();
+    if bytes.len() < 3 || bytes[bytes.len() - 1] != b'-' {
+        return false;
+    }
+    if !bytes[bytes.len() - 2].is_ascii_alphabetic() {
+        return false;
+    }
+    let next_trim = next_line.trim_start();
+    next_trim
+        .as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_lowercase())
 }

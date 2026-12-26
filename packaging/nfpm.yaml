@@ -1,0 +1,31 @@
+name: "scribbly-md"
+arch: "${PKG_ARCH}"
+platform: "linux"
+version: "${PKG_VERSION}"
+section: "text"
+priority: "optional"
+maintainer: "GTFO Studios <packages@gtfostudios.com>"
+description: "SIMD-accelerated Rust CommonMark + GFM Markdown engine with syntax highlighting, TOC, and RAG chunker (CLI + C-ABI libscribbly_md.so)"
+homepage: "https://github.com/gtfostudios/scribbly-md"
+license: "MIT OR Apache-2.0"
+
+contents:
+  - src: "${PKG_BIN_PATH}"
+    dst: "/usr/bin/scribbly-md"
+    file_info:
+      mode: 0755
+  - src: "${PKG_LIB_PATH}"
+    dst: "/usr/lib/${DEB_MULTIARCH}/libscribbly_md.so.${PKG_VERSION}"
+    file_info:
+      mode: 0644
+  - dst: "/usr/lib/${DEB_MULTIARCH}/libscribbly_md.so"
+    type: symlink
+    src: "libscribbly_md.so.${PKG_VERSION}"
+  - src: "./include/scribbly_md.h"
+    dst: "/usr/include/scribbly_md.h"
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: "./packaging/ldconfig.sh"
+  postremove: "./packaging/ldconfig.sh"

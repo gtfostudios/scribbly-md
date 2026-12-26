@@ -415,16 +415,15 @@ impl<'a> RendererState<'a> {
         self.out.push('>');
     }
     /// Render a buffered inline event slice (such as a paragraph) with cross-event `||spoiler||` awareness.
+    /// Pre-computes the last event containing `||` in one reverse pass so complexity stays strictly O(n).
     fn render_inline_slice(&mut self, slice: &[Event<'_>]) {
+        let last_spoiler_ev_idx = slice.iter().rposition(|ev| match ev {
+            Event::Text(t) => t.contains("||"),
+            _ => false,
+        });
         for (i, ev) in slice.iter().enumerate() {
-            let has_later_delim = if matches!(ev, Event::Text(_)) {
-                slice[i + 1..].iter().any(|later| match later {
-                    Event::Text(t) => t.contains("||"),
-                    _ => false,
-                })
-            } else {
-                false
-            };
+            let has_later_delim =
+                matches!(ev, Event::Text(_)) && last_spoiler_ev_idx.is_some_and(|last| last > i);
             self.process_event(ev, has_later_delim);
         }
     }

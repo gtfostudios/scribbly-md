@@ -2,7 +2,86 @@
 //! Emits theme-safe `.scribbly-hl-*` semantic token spans (defined in `css/scribbly-hl.css`)
 //! so code blocks stay WCAG-AA compliant across dark and light themes.
 
+use serde::Serialize;
+
 use crate::escape::push_escaped_text;
+
+/// A single syntax-highlighted token range (`[start, end)` UTF-8 byte offsets in `code`)
+/// for use with the browser CSS Custom Highlight API (`CSS.highlights` / `::highlight(...)`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HighlightRange {
+    pub start: usize,
+    pub end: usize,
+    pub kind: &'static str,
+}
+
+/// Extract token byte ranges for `code` in `lang_raw` (zero DOM `<span>` bloat).
+pub fn highlight_ranges(lang_raw: &str, code: &str) -> Vec<HighlightRange> {
+    let lang = classify_lang(lang_raw);
+    if lang == Lang::Plain || code.len() > MAX_HIGHLIGHT_BYTES || code.is_empty() {
+        return Vec::new();
+    }
+    let mut html = String::with_capacity(code.len() + (code.len() >> 1));
+    push_highlighted(&mut html, lang_raw, code);
+
+    let mut ranges = Vec::new();
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    let mut src_pos = 0usize;
+    let mut active_kind: Option<(&'static str, usize)> = None;
+
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            if html[i..].starts_with("<span class=\"scribbly-hl-") {
+                let prefix_len = "<span class=\"scribbly-hl-".len();
+                if let Some(gt_rel) = html[i + prefix_len..].find("\">") {
+                    let kind_str = &html[i + prefix_len..i + prefix_len + gt_rel];
+                    let kind = match kind_str {
+                        "kw" => "kw",
+                        "str" => "str",
+                        "com" => "com",
+                        "num" => "num",
+                        "fn" => "fn",
+                        "type" => "type",
+                        "attr" => "attr",
+                        _ => "plain",
+                    };
+                    active_kind = Some((kind, src_pos));
+                    i += prefix_len + gt_rel + 2;
+                    continue;
+                }
+            } else if html[i..].starts_with("</span>") {
+                if let Some((kind, start)) = active_kind.take() {
+                    if src_pos > start {
+                        ranges.push(HighlightRange {
+                            start,
+                            end: src_pos,
+                            kind,
+                        });
+                    }
+                }
+                i += "</span>".len();
+                continue;
+            }
+        }
+        if bytes[i] == b'&' {
+            if html[i..].starts_with("&amp;") {
+                i += 5;
+                src_pos += 1;
+                continue;
+            } else if html[i..].starts_with("&lt;") || html[i..].starts_with("&gt;") {
+                i += 4;
+                src_pos += 1;
+                continue;
+            }
+        }
+        let ch_len = html[i..].chars().next().map_or(1, char::len_utf8);
+        i += ch_len;
+        src_pos += ch_len;
+    }
+
+    ranges
+}
 
 /// Skip highlighting above 64 KiB to guarantee sub-millisecond worst-case latency on minified dumps.
 const MAX_HIGHLIGHT_BYTES: usize = 65_536;

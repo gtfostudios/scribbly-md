@@ -15,3 +15,5 @@ bindings/php/vendor/
 .DS_Store
 *.swp
 *~
+
+/dist/

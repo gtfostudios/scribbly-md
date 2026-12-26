@@ -1,6 +1,6 @@
 # scribbly-md PHP 8.2+ FFI Bindings
 
-Zero-dependency PHP 8.2 to 8.5 FFI wrapper (`Scribbly\Md\Markdown`) backed by `libscribbly_md.{so,dylib,dll}` (`SCRIBBLY_MD_ABI_VERSION = 3`).
+Zero-dependency PHP 8.2 to 8.5 FFI wrapper (`Scribbly\Md\Markdown`) backed by `libscribbly_md.{so,dylib,dll}` (`SCRIBBLY_MD_ABI_VERSION = 4`).
 
 ## Setup
 
@@ -17,7 +17,8 @@ For zero-overhead PHP-FPM preloading (recommended in production so `ffi.enable =
 
 ## Methods
 
-- `Markdown::render(string $markdown, array $options = []): ?string` (`output_style`: `'semantic'` or `'utility'`, `soft_breaks`, `syntax_highlight`, `math`, `definition_lists`, `sub_sup`, `wikilinks`, `frontmatter`, `mentions`, etc.)
+- `Markdown::render(string $markdown, array $options = []): ?string` (uses zero-JSON `scribbly_md_render_flags` bitmask fast path automatically when `mentions` is empty)
+- `Markdown::highlightRanges(string $lang, string $code): ?array`
 - `Markdown::frontmatter(string $markdown): ?array`
 - `Markdown::plainText(string $markdown): ?string`
 - `Markdown::toc(string $markdown): ?array`

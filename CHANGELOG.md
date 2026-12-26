@@ -4,6 +4,17 @@ All notable changes to `scribbly-md` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-26
+### Security
+- **Strict O(n) Algorithmic DoS Hardening:** Eliminated quadratic lookahead in `render_inline_slice` (single reverse pass for cross-event `||spoiler||` tracking) and added short-circuit guards for unclosed `||` and `[[` delimiters in `src/inline.rs`. Locked with an adversarial 60 KB DoS unit test (`adversarial_linear_time_dos_immunity`).
+
+### Added
+- **Zero-JSON Bitmask C-ABI Fast Path (`scribbly_md_render_flags`, ABI v4):** Packs all 13 boolean render options into a `uint32_t` bitmask (`SCRIBBLY_FLAG_*`), automatically used by PHP `Markdown::render()` whenever no `mentions` map is supplied (drops Chat p99 latency to 7.4 us).
+- **CSS Custom Highlight API Support (`highlight_ranges`, `scribbly_md_highlight_ranges_json`, PHP `Markdown::highlightRanges()`):** Emits exact UTF-8 byte token ranges `[start, end, kind]` for zero-DOM-bloat browser highlighting.
+- **Table-Repeating & Breadcrumb-Prepended RAG Chunking (`chunk_markdown`):** Giant GFM tables split strictly on row boundaries with repeated header and delimiter rows, and `plain_text` prepends parent heading breadcrumbs (`Section > Subsection`).
+- **OCR Normalizer Upgrades (`normalize_markdown`):** Expands PDF Unicode ligatures (`fi`, `fl`, `ff`, `ffi`, `ffl`), normalizes NBSP and zero-width characters, and safely rejoins OCR soft-hyphen line wraps (`docu-\nment`) outside code fences.
+- **Persistent WASM Linear-Memory Buffer & SIMD128:** Updated `bindings/wasm/scribbly-md.js` to reuse its input buffer across calls (plus `renderFlags()` and `dispose()`), and documented `+simd128` builds in `INSTALL.md`.
+
 ## [0.3.1] - 2026-12-26
 ### Added
 - **Streaming `std::io::Write` API (`render_markdown_to_writer`):** Flushes rendered HTML in bounded 32 KiB chunks directly to any writer; wired into the `scribbly-md` CLI (`BufWriter`), cutting Peak RSS by 34% on 10 MiB docs (`83.8 MB` to `55.0 MB`) and 38% on 1 MiB docs (`12.2 MB` to `7.6 MB`).

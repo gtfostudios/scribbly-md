@@ -59,6 +59,24 @@ See [BENCHMARKS.md](BENCHMARKS.md) for full methodology, per-tier tables, and re
 
 ## Quickstart
 
+### Install via APT (Debian / Ubuntu, `arm64` & `amd64`)
+
+```bash
+curl -fsSL https://apt.gtfostudios.com/gtfo-archive-keyring.gpg \
+  | sudo tee /usr/share/keyrings/gtfo-archive-keyring.gpg >/dev/null
+sudo tee /etc/apt/sources.list.d/gtfo.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://apt.gtfostudios.com/
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/gtfo-archive-keyring.gpg
+EOF
+sudo chmod 0644 /usr/share/keyrings/gtfo-archive-keyring.gpg /etc/apt/sources.list.d/gtfo.sources
+sudo apt-get update && sudo apt-get install -y scribbly-md
+```
+
+This installs `/usr/bin/scribbly-md`, `libscribbly_md.so`, and `/usr/include/scribbly_md.h`. Prebuilt `.deb` and `.rpm` packages are also attached to [GitHub Releases](https://github.com/gtfostudios/scribbly-md/releases).
+
 ### CLI (`scribbly-md`)
 
 ```bash

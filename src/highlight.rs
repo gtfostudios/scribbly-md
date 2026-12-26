@@ -1,0 +1,874 @@
+//! Zero-JS, zero-regex server-side syntax highlighter for fenced code blocks.
+//! Emits theme-safe `.scribbly-hl-*` semantic token spans (defined in `src/input.css`)
+//! so code blocks stay WCAG-AA compliant across dark and light themes.
+
+use crate::escape::push_escaped;
+
+/// Skip highlighting above 64 KiB to guarantee sub-millisecond worst-case latency on minified dumps.
+const MAX_HIGHLIGHT_BYTES: usize = 65_536;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lang {
+    Php,
+    Rust,
+    Js,
+    Json,
+    Sql,
+    Bash,
+    Python,
+    CStyle,
+    Html,
+    Css,
+    YamlToml,
+    Plain,
+}
+
+fn classify_lang(lang: &str) -> Lang {
+    match lang.to_ascii_lowercase().as_str() {
+        "php" => Lang::Php,
+        "rust" | "rs" => Lang::Rust,
+        "js" | "javascript" | "ts" | "typescript" | "jsx" | "tsx" | "mjs" | "cjs" => Lang::Js,
+        "json" | "jsonc" => Lang::Json,
+        "sql" | "mysql" | "mariadb" | "sqlite" | "pgsql" => Lang::Sql,
+        "bash" | "sh" | "zsh" | "shell" | "console" => Lang::Bash,
+        "python" | "py" => Lang::Python,
+        "c" | "cpp" | "c++" | "cc" | "h" | "hpp" | "csharp" | "c#" | "cs" | "java" | "kotlin"
+        | "kt" | "go" | "swift" | "dart" => Lang::CStyle,
+        "html" | "xml" | "svg" | "phtml" | "xhtml" => Lang::Html,
+        "css" | "scss" => Lang::Css,
+        "yaml" | "yml" | "toml" | "ini" | "conf" => Lang::YamlToml,
+        _ => Lang::Plain,
+    }
+}
+
+/// Write HTML-escaped, syntax-highlighted tokens into `out`.
+pub fn push_highlighted(out: &mut String, lang_raw: &str, code: &str) {
+    let lang = classify_lang(lang_raw);
+    if lang == Lang::Plain || code.len() > MAX_HIGHLIGHT_BYTES || code.is_empty() {
+        push_escaped(out, code);
+        return;
+    }
+
+    match lang {
+        Lang::Html => highlight_html(out, code),
+        Lang::Json => highlight_json(out, code),
+        Lang::Css => highlight_css(out, code),
+        _ => highlight_code(out, lang, code),
+    }
+}
+
+#[inline]
+fn push_span(out: &mut String, cls: &str, text: &str) {
+    out.push_str("<span class=\"");
+    out.push_str(cls);
+    out.push_str("\">");
+    push_escaped(out, text);
+    out.push_str("</span>");
+}
+
+fn highlight_json(out: &mut String, code: &str) {
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'"' {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            // Look ahead past spaces for `:` to distinguish JSON keys from string values
+            let mut k = i;
+            while k < len && matches!(bytes[k], b' ' | b'\t') {
+                k += 1;
+            }
+            let cls = if k < len && bytes[k] == b':' {
+                "scribbly-hl-attr"
+            } else {
+                "scribbly-hl-str"
+            };
+            push_span(out, cls, &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+        if b.is_ascii_digit() || (b == b'-' && i + 1 < len && bytes[i + 1].is_ascii_digit()) {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_digit()
+                    || matches!(bytes[i], b'.' | b'e' | b'E' | b'+' | b'-'))
+            {
+                i += 1;
+            }
+            push_span(out, "scribbly-hl-num", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+        if b.is_ascii_alphabetic() {
+            let start = i;
+            while i < len && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let word = &code[start..i];
+            if matches!(word, "true" | "false" | "null") {
+                if start > plain_start {
+                    push_escaped(out, &code[plain_start..start]);
+                }
+                push_span(out, "scribbly-hl-kw", word);
+                plain_start = i;
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    if plain_start < len {
+        push_escaped(out, &code[plain_start..]);
+    }
+}
+
+fn highlight_html(out: &mut String, code: &str) {
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+
+    while i < len {
+        // HTML comment: <!-- ... -->
+        if bytes[i] == b'<' && code[i..].starts_with("<!--") {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            if let Some(rel) = code[i + 4..].find("-->") {
+                i = i + 4 + rel + 3;
+            } else {
+                i = len;
+            }
+            push_span(out, "scribbly-hl-com", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+
+        // Tag: <tag attr="val">
+        if bytes[i] == b'<'
+            && i + 1 < len
+            && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'/' || bytes[i + 1] == b'!')
+        {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            // Emit `<` or `</`
+            let mut j = i + 1;
+            if j < len && (bytes[j] == b'/' || bytes[j] == b'!') {
+                j += 1;
+            }
+            push_escaped(out, &code[i..j]);
+            let tag_start = j;
+            while j < len
+                && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_' | b':'))
+            {
+                j += 1;
+            }
+            if j > tag_start {
+                push_span(out, "scribbly-hl-kw", &code[tag_start..j]);
+            }
+
+            // Highlight attributes & quoted values until `>`
+            let mut inner_plain = j;
+            while j < len && bytes[j] != b'>' {
+                let c = bytes[j];
+                if c == b'"' || c == b'\'' {
+                    if j > inner_plain {
+                        push_escaped(out, &code[inner_plain..j]);
+                    }
+                    let q = c;
+                    let s_start = j;
+                    j += 1;
+                    while j < len && bytes[j] != q {
+                        j += 1;
+                    }
+                    if j < len {
+                        j += 1;
+                    }
+                    push_span(out, "scribbly-hl-str", &code[s_start..j]);
+                    inner_plain = j;
+                    continue;
+                }
+                if c.is_ascii_alphabetic() || c == b'@' || c == b':' {
+                    let a_start = j;
+                    while j < len
+                        && (bytes[j].is_ascii_alphanumeric()
+                            || matches!(bytes[j], b'-' | b'_' | b':' | b'@' | b'.'))
+                    {
+                        j += 1;
+                    }
+                    if a_start > inner_plain {
+                        push_escaped(out, &code[inner_plain..a_start]);
+                    }
+                    push_span(out, "scribbly-hl-attr", &code[a_start..j]);
+                    inner_plain = j;
+                    continue;
+                }
+                j += 1;
+            }
+            if j < len && bytes[j] == b'>' {
+                j += 1;
+            }
+            if j > inner_plain {
+                push_escaped(out, &code[inner_plain..j]);
+            }
+            i = j;
+            plain_start = i;
+            continue;
+        }
+        i += 1;
+    }
+
+    if plain_start < len {
+        push_escaped(out, &code[plain_start..]);
+    }
+}
+
+fn highlight_css(out: &mut String, code: &str) {
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            if let Some(rel) = code[i + 2..].find("*/") {
+                i = i + 2 + rel + 2;
+            } else {
+                i = len;
+            }
+            push_span(out, "scribbly-hl-com", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            i = scan_quoted(bytes, i, b);
+            push_span(out, "scribbly-hl-str", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+        if b == b'@' && i + 1 < len && bytes[i + 1].is_ascii_alphabetic() {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
+                i += 1;
+            }
+            push_span(out, "scribbly-hl-kw", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+        if b == b'#' && i + 3 < len && bytes[i + 1].is_ascii_hexdigit() {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            i += 1;
+            while i < len && bytes[i].is_ascii_hexdigit() {
+                i += 1;
+            }
+            push_span(out, "scribbly-hl-num", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+        if b.is_ascii_digit() {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            if prev_ok {
+                if i > plain_start {
+                    push_escaped(out, &code[plain_start..i]);
+                }
+                let start = i;
+                while i < len
+                    && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'%'))
+                {
+                    i += 1;
+                }
+                push_span(out, "scribbly-hl-num", &code[start..i]);
+                plain_start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if plain_start < len {
+        push_escaped(out, &code[plain_start..]);
+    }
+}
+
+fn highlight_code(out: &mut String, lang: Lang, code: &str) {
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+
+    let supports_slash_com = matches!(lang, Lang::Php | Lang::Rust | Lang::Js | Lang::CStyle);
+    let supports_hash_com = matches!(lang, Lang::Php | Lang::Bash | Lang::Python | Lang::YamlToml);
+    let supports_dash_com = matches!(lang, Lang::Sql);
+    let supports_backtick_str = matches!(lang, Lang::Js | Lang::Bash | Lang::Sql);
+
+    while i < len {
+        let b = bytes[i];
+
+        // 1. Line comments (`//`, `#`, `-- `)
+        if supports_slash_com && b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            push_span(out, "scribbly-hl-com", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+        if supports_slash_com && b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            if let Some(rel) = code[i + 2..].find("*/") {
+                i = i + 2 + rel + 2;
+            } else {
+                i = len;
+            }
+            push_span(out, "scribbly-hl-com", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+        if supports_hash_com && b == b'#' {
+            // In Rust/C, `#` is macro/attribute/preprocessor, not a comment; here only PHP/Bash/Python/YAML
+            if !(lang == Lang::Php && i + 1 < len && bytes[i + 1] == b'[') {
+                if i > plain_start {
+                    push_escaped(out, &code[plain_start..i]);
+                }
+                let start = i;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                push_span(out, "scribbly-hl-com", &code[start..i]);
+                plain_start = i;
+                continue;
+            }
+        }
+        if supports_dash_com && b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            push_span(out, "scribbly-hl-com", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+
+        // 2. String literals (`"..."`, `'...'`, or backticks)
+        if b == b'"' || (b == b'\'' && lang != Lang::Rust) || (supports_backtick_str && b == b'`') {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            i = scan_quoted(bytes, i, b);
+            push_span(out, "scribbly-hl-str", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+        // Rust char literal `'a'` / `'\n'` (don't confuse with lifetime `'a`)
+        if lang == Lang::Rust && b == b'\'' && i + 2 < len {
+            let next = bytes[i + 1];
+            if next == b'\\' && i + 3 < len && bytes[i + 3] == b'\'' {
+                if i > plain_start {
+                    push_escaped(out, &code[plain_start..i]);
+                }
+                push_span(out, "scribbly-hl-str", &code[i..i + 4]);
+                i += 4;
+                plain_start = i;
+                continue;
+            } else if next != b'\'' && bytes[i + 2] == b'\'' {
+                if i > plain_start {
+                    push_escaped(out, &code[plain_start..i]);
+                }
+                push_span(out, "scribbly-hl-str", &code[i..i + 3]);
+                i += 3;
+                plain_start = i;
+                continue;
+            }
+        }
+
+        // 3. PHP / Bash `$variable`
+        if matches!(lang, Lang::Php | Lang::Bash)
+            && b == b'$'
+            && i + 1 < len
+            && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+        {
+            if i > plain_start {
+                push_escaped(out, &code[plain_start..i]);
+            }
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            push_span(out, "scribbly-hl-attr", &code[start..i]);
+            plain_start = i;
+            continue;
+        }
+
+        // 4. Numeric literals
+        if b.is_ascii_digit() {
+            let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if prev_ok {
+                if i > plain_start {
+                    push_escaped(out, &code[plain_start..i]);
+                }
+                let start = i;
+                if b == b'0' && i + 1 < len && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B') {
+                    i += 2;
+                    while i < len && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
+                        i += 1;
+                    }
+                } else {
+                    while i < len && (bytes[i].is_ascii_digit() || matches!(bytes[i], b'.' | b'_'))
+                    {
+                        i += 1;
+                    }
+                }
+                push_span(out, "scribbly-hl-num", &code[start..i]);
+                plain_start = i;
+                continue;
+            }
+        }
+
+        // 5. Identifiers -> keyword, function call, or PascalCase type
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &code[start..i];
+            let cls = if is_keyword(lang, word) {
+                Some("scribbly-hl-kw")
+            } else if i < len && bytes[i] == b'(' {
+                Some("scribbly-hl-fn")
+            } else if word.len() >= 2
+                && bytes[start].is_ascii_uppercase()
+                && word.bytes().any(|c| c.is_ascii_lowercase())
+            {
+                Some("scribbly-hl-type")
+            } else if lang == Lang::YamlToml && i < len && bytes[i] == b':' {
+                Some("scribbly-hl-attr")
+            } else {
+                None
+            };
+
+            if let Some(c) = cls {
+                if start > plain_start {
+                    push_escaped(out, &code[plain_start..start]);
+                }
+                push_span(out, c, word);
+                plain_start = i;
+            }
+            continue;
+        }
+
+        i += 1;
+    }
+
+    if plain_start < len {
+        push_escaped(out, &code[plain_start..]);
+    }
+}
+
+#[inline]
+fn scan_quoted(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let len = bytes.len();
+    let mut i = start + 1;
+    while i < len {
+        if bytes[i] == b'\\' && i + 1 < len {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == quote {
+            return i + 1;
+        }
+        if bytes[i] == b'\n' && quote != b'`' {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+fn is_keyword(lang: Lang, word: &str) -> bool {
+    match lang {
+        Lang::Php => matches!(
+            word,
+            "<?php"
+                | "declare"
+                | "strict_types"
+                | "namespace"
+                | "use"
+                | "class"
+                | "interface"
+                | "trait"
+                | "enum"
+                | "extends"
+                | "implements"
+                | "public"
+                | "protected"
+                | "private"
+                | "static"
+                | "final"
+                | "readonly"
+                | "abstract"
+                | "function"
+                | "fn"
+                | "const"
+                | "return"
+                | "if"
+                | "else"
+                | "elseif"
+                | "match"
+                | "switch"
+                | "case"
+                | "default"
+                | "for"
+                | "foreach"
+                | "as"
+                | "while"
+                | "do"
+                | "break"
+                | "continue"
+                | "try"
+                | "catch"
+                | "finally"
+                | "throw"
+                | "new"
+                | "echo"
+                | "true"
+                | "false"
+                | "null"
+                | "array"
+                | "string"
+                | "int"
+                | "float"
+                | "bool"
+                | "void"
+                | "mixed"
+                | "self"
+                | "parent"
+        ),
+        Lang::Rust => matches!(
+            word,
+            "pub"
+                | "fn"
+                | "let"
+                | "mut"
+                | "const"
+                | "static"
+                | "struct"
+                | "enum"
+                | "trait"
+                | "impl"
+                | "for"
+                | "in"
+                | "while"
+                | "loop"
+                | "if"
+                | "else"
+                | "match"
+                | "return"
+                | "break"
+                | "continue"
+                | "use"
+                | "mod"
+                | "crate"
+                | "self"
+                | "Self"
+                | "super"
+                | "where"
+                | "type"
+                | "as"
+                | "ref"
+                | "move"
+                | "async"
+                | "await"
+                | "unsafe"
+                | "extern"
+                | "true"
+                | "false"
+                | "Some"
+                | "None"
+                | "Ok"
+                | "Err"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "usize"
+                | "i32"
+                | "i64"
+                | "f32"
+                | "f64"
+                | "bool"
+                | "str"
+        ),
+        Lang::Js => matches!(
+            word,
+            "const"
+                | "let"
+                | "var"
+                | "function"
+                | "return"
+                | "if"
+                | "else"
+                | "switch"
+                | "case"
+                | "default"
+                | "for"
+                | "of"
+                | "in"
+                | "while"
+                | "do"
+                | "break"
+                | "continue"
+                | "try"
+                | "catch"
+                | "finally"
+                | "throw"
+                | "new"
+                | "class"
+                | "extends"
+                | "import"
+                | "export"
+                | "from"
+                | "async"
+                | "await"
+                | "typeof"
+                | "instanceof"
+                | "void"
+                | "true"
+                | "false"
+                | "null"
+                | "undefined"
+                | "this"
+                | "interface"
+                | "type"
+        ),
+        Lang::Sql => {
+            let mut buf = [0u8; 16];
+            if word.len() > 16 {
+                return false;
+            }
+            for (i, &b) in word.as_bytes().iter().enumerate() {
+                buf[i] = b.to_ascii_uppercase();
+            }
+            let up = std::str::from_utf8(&buf[..word.len()]).unwrap_or("");
+            matches!(
+                up,
+                "SELECT"
+                    | "FROM"
+                    | "WHERE"
+                    | "INSERT"
+                    | "INTO"
+                    | "VALUES"
+                    | "UPDATE"
+                    | "SET"
+                    | "DELETE"
+                    | "CREATE"
+                    | "ALTER"
+                    | "DROP"
+                    | "TABLE"
+                    | "INDEX"
+                    | "JOIN"
+                    | "LEFT"
+                    | "RIGHT"
+                    | "INNER"
+                    | "OUTER"
+                    | "ON"
+                    | "AS"
+                    | "AND"
+                    | "OR"
+                    | "NOT"
+                    | "NULL"
+                    | "IS"
+                    | "IN"
+                    | "ORDER"
+                    | "GROUP"
+                    | "BY"
+                    | "HAVING"
+                    | "LIMIT"
+                    | "OFFSET"
+                    | "ASC"
+                    | "DESC"
+                    | "DISTINCT"
+                    | "UNION"
+                    | "CASE"
+                    | "WHEN"
+                    | "THEN"
+                    | "ELSE"
+                    | "END"
+                    | "RETURNING"
+                    | "PRIMARY"
+                    | "KEY"
+                    | "DEFAULT"
+                    | "INT"
+                    | "BIGINT"
+                    | "VARCHAR"
+                    | "TEXT"
+                    | "TINYINT"
+                    | "DATETIME"
+                    | "TIMESTAMP"
+                    | "TRUE"
+                    | "FALSE"
+            )
+        }
+        Lang::Bash => matches!(
+            word,
+            "if" | "then"
+                | "else"
+                | "elif"
+                | "fi"
+                | "for"
+                | "in"
+                | "do"
+                | "done"
+                | "while"
+                | "case"
+                | "esac"
+                | "function"
+                | "local"
+                | "export"
+                | "return"
+                | "exit"
+                | "set"
+                | "echo"
+                | "sudo"
+                | "true"
+                | "false"
+        ),
+        Lang::Python => matches!(
+            word,
+            "def"
+                | "class"
+                | "return"
+                | "if"
+                | "elif"
+                | "else"
+                | "for"
+                | "in"
+                | "while"
+                | "break"
+                | "continue"
+                | "pass"
+                | "try"
+                | "except"
+                | "finally"
+                | "raise"
+                | "with"
+                | "as"
+                | "import"
+                | "from"
+                | "lambda"
+                | "yield"
+                | "async"
+                | "await"
+                | "and"
+                | "or"
+                | "not"
+                | "is"
+                | "True"
+                | "False"
+                | "None"
+                | "self"
+        ),
+        Lang::CStyle => matches!(
+            word,
+            "int"
+                | "long"
+                | "short"
+                | "char"
+                | "float"
+                | "double"
+                | "void"
+                | "bool"
+                | "auto"
+                | "const"
+                | "static"
+                | "struct"
+                | "class"
+                | "enum"
+                | "namespace"
+                | "using"
+                | "template"
+                | "typename"
+                | "public"
+                | "private"
+                | "protected"
+                | "virtual"
+                | "override"
+                | "return"
+                | "if"
+                | "else"
+                | "switch"
+                | "case"
+                | "default"
+                | "for"
+                | "while"
+                | "do"
+                | "break"
+                | "continue"
+                | "new"
+                | "delete"
+                | "nullptr"
+                | "true"
+                | "false"
+                | "func"
+                | "package"
+                | "import"
+                | "var"
+                | "val"
+                | "fun"
+                | "final"
+        ),
+        Lang::YamlToml => matches!(word, "true" | "false" | "null" | "yes" | "no"),
+        _ => false,
+    }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "gtfostudios/scribbly-md",
+  "description": "Zero-dependency PHP 8.2+ FFI bindings for scribbly-md (SIMD Rust CommonMark + GFM Markdown renderer, syntax highlighter, TOC, OCR normalizer, and RAG chunker).",
+  "type": "library",
+  "license": "MIT OR Apache-2.0",
+  "require": {
+    "php": ">=8.2",
+    "ext-ffi": "*",
+    "ext-json": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "Scribbly\\Md\\": "src/"
+    }
+  }
+}

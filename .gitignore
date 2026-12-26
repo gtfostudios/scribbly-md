@@ -1,0 +1,17 @@
+# Rust build artifacts
+/target
+Cargo.lock
+
+# Local user-specific configs & private test documents (never commit!)
+local/
+local-tests/
+*.local.toml
+*.local.json
+
+# PHP Composer vendor directory (if installed locally in bindings/php)
+bindings/php/vendor/
+
+# Editor / OS clutter
+.DS_Store
+*.swp
+*~

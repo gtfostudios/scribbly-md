@@ -1,0 +1,504 @@
+//! Streaming Markdown extractors for `scribbly-md`:
+//! - `extract_plain_text`: TTS and full-text search clean prose (strips syntax,
+//!   URLs, raw HTML, and fenced code blocks while preserving readable labels and emojis).
+//! - `extract_toc`: Deterministic heading outline matching `renderer.rs` `id="..."` anchors
+//!   (powers table-of-contents scrollspy and OCR/Docs outlines).
+//! - `chunk_markdown`: Heading-aware RAG chunker for OCR pipelines and LLM retrieval.
+
+use std::collections::HashMap;
+
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use serde::Serialize;
+
+use crate::emoji::lookup_shortcode;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TocEntry {
+    pub level: u8,
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MarkdownChunk {
+    pub index: usize,
+    pub heading_path: Vec<String>,
+    pub heading_id: Option<String>,
+    pub markdown: String,
+    pub plain_text: String,
+    pub char_len: usize,
+}
+
+/// Generate a GitHub-style deterministic, deduplicated HTML anchor slug for heading text.
+/// Shared by both `renderer.rs` (`<hN id="...">`) and `extract_toc()` so IDs always match 1:1.
+pub fn slugify_heading(text: &str, seen: &mut HashMap<String, usize>) -> String {
+    let mut base = String::with_capacity(text.len().min(64));
+    let mut prev_dash = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            base.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if (ch.is_whitespace() || ch == '-' || ch == '_') && !base.is_empty() && !prev_dash {
+            base.push('-');
+            prev_dash = true;
+        }
+    }
+    while base.ends_with('-') {
+        base.pop();
+    }
+    if base.is_empty() {
+        base.push_str("section");
+    } else if base.len() > 80 {
+        base.truncate(80);
+        while base.ends_with('-') {
+            base.pop();
+        }
+    }
+
+    let count = seen.entry(base.clone()).or_insert(0);
+    *count += 1;
+    if *count == 1 {
+        base
+    } else {
+        format!("{base}-{}", *count)
+    }
+}
+
+/// Convert Markdown into clean, readable plain text for TTS (`ReadAloudBar`) and `FULLTEXT` search.
+/// Strips Markdown syntax, raw HTML, URLs, and fenced code blocks while preserving prose,
+/// link labels, spoiler contents, and `:emoji:` Unicode characters.
+pub fn extract_plain_text(input: &str) -> String {
+    if input.trim().is_empty() {
+        return String::new();
+    }
+
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_GFM;
+
+    let mut out = String::with_capacity(input.len());
+    let mut in_code_block = false;
+    let mut in_image = false;
+    let mut skip_draft_action = false;
+    let mut first_cell_in_row = true;
+
+    for ev in Parser::new_ext(input, opts) {
+        if in_code_block {
+            if matches!(ev, Event::End(TagEnd::CodeBlock)) {
+                in_code_block = false;
+            }
+            continue;
+        }
+        if in_image {
+            if matches!(ev, Event::End(TagEnd::Image)) {
+                in_image = false;
+            }
+            continue;
+        }
+        if skip_draft_action {
+            if matches!(ev, Event::End(TagEnd::Link)) {
+                skip_draft_action = false;
+            }
+            continue;
+        }
+
+        match ev {
+            Event::Start(Tag::CodeBlock(_)) => {
+                in_code_block = true;
+            }
+            Event::Start(Tag::Image { .. }) => {
+                in_image = true;
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                if dest_url.trim().starts_with("action:") {
+                    skip_draft_action = true;
+                }
+            }
+            Event::Start(Tag::TableRow | Tag::TableHead) => {
+                first_cell_in_row = true;
+            }
+            Event::Start(Tag::TableCell) => {
+                if !first_cell_in_row {
+                    out.push_str(", ");
+                }
+                first_cell_in_row = false;
+            }
+            Event::Text(txt) => {
+                push_clean_plain_segment(&mut out, &txt);
+            }
+            Event::Code(code) => {
+                out.push_str(&code);
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if !out.ends_with([' ', '\n']) {
+                    out.push(' ');
+                }
+            }
+            Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::Item
+                | TagEnd::BlockQuote(_)
+                | TagEnd::TableRow
+                | TagEnd::TableHead,
+            ) => {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                if !out.is_empty() && !out.ends_with("\n\n") {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    if matches!(ev, Event::End(TagEnd::Paragraph | TagEnd::Heading(_))) {
+                        out.push('\n');
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    collapse_plain_whitespace(&out)
+}
+
+/// Extract deterministic heading outline (`TocEntry`) matching `renderer.rs` anchor IDs.
+pub fn extract_toc(input: &str) -> Vec<TocEntry> {
+    if input.trim().is_empty() {
+        return Vec::new();
+    }
+
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_GFM;
+
+    let mut toc = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut current_level: Option<u8> = None;
+    let mut current_text = String::new();
+
+    for ev in Parser::new_ext(input, opts) {
+        match ev {
+            Event::Start(Tag::Heading { level, .. }) => {
+                current_level = Some(heading_level_num(level));
+                current_text.clear();
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some(lvl) = current_level.take() {
+                    let trimmed = current_text.trim().to_string();
+                    if !trimmed.is_empty() {
+                        let id = slugify_heading(&trimmed, &mut seen);
+                        toc.push(TocEntry {
+                            level: lvl,
+                            id,
+                            text: trimmed,
+                        });
+                    }
+                }
+            }
+            Event::Text(t) | Event::Code(t) if current_level.is_some() => {
+                current_text.push_str(&t);
+            }
+            Event::SoftBreak | Event::HardBreak if current_level.is_some() => {
+                current_text.push(' ');
+            }
+            _ => {}
+        }
+    }
+
+    toc
+}
+
+/// Split Markdown into heading-aware RAG chunks (preserving hierarchy breadcrumbs and never
+/// splitting mid-code-fence). Sections larger than `max_chars` split cleanly on paragraph breaks.
+pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_chars.clamp(200, 16_000);
+
+    // 1. Split source into heading-anchored sections (respecting fenced code blocks)
+    struct RawSection {
+        heading_path: Vec<String>,
+        heading_id: Option<String>,
+        body: String,
+    }
+
+    let mut sections: Vec<RawSection> = Vec::new();
+    let mut heading_stack: Vec<(u8, String)> = Vec::new();
+    let mut seen_slugs: HashMap<String, usize> = HashMap::new();
+    let mut cur_path: Vec<String> = Vec::new();
+    let mut cur_id: Option<String> = None;
+    let mut cur_body = String::new();
+
+    let mut in_fence = false;
+    let mut fence_char = b'`';
+    let mut fence_len = 0usize;
+
+    for raw_line in trimmed.split_inclusive('\n') {
+        let lt = raw_line.trim_start();
+        let tb = lt.as_bytes();
+
+        if tb.len() >= 3 && (tb[0] == b'`' || tb[0] == b'~') {
+            let fc = tb[0];
+            let run = tb.iter().take_while(|&&c| c == fc).count();
+            if run >= 3 {
+                if !in_fence {
+                    in_fence = true;
+                    fence_char = fc;
+                    fence_len = run;
+                } else if fc == fence_char && run >= fence_len && lt[run..].trim().is_empty() {
+                    in_fence = false;
+                }
+            }
+        }
+
+        if !in_fence {
+            if let Some((lvl, title)) = parse_atx_heading_line(lt) {
+                if !cur_body.trim().is_empty() {
+                    sections.push(RawSection {
+                        heading_path: cur_path.clone(),
+                        heading_id: cur_id.clone(),
+                        body: cur_body.trim().to_string(),
+                    });
+                    cur_body.clear();
+                }
+                while heading_stack.last().is_some_and(|(l, _)| *l >= lvl) {
+                    heading_stack.pop();
+                }
+                let slug = slugify_heading(title, &mut seen_slugs);
+                heading_stack.push((lvl, title.to_string()));
+                cur_path = heading_stack.iter().map(|(_, t)| t.clone()).collect();
+                cur_id = Some(slug);
+            }
+        }
+
+        cur_body.push_str(raw_line);
+    }
+
+    if !cur_body.trim().is_empty() {
+        sections.push(RawSection {
+            heading_path: cur_path,
+            heading_id: cur_id,
+            body: cur_body.trim().to_string(),
+        });
+    }
+
+    // 2. Sub-split oversized sections on blank-line paragraph boundaries (never inside fences)
+    let mut chunks = Vec::new();
+    for sec in sections {
+        if sec.body.chars().count() <= limit {
+            let plain = extract_plain_text(&sec.body);
+            let char_len = sec.body.chars().count();
+            chunks.push(MarkdownChunk {
+                index: chunks.len(),
+                heading_path: sec.heading_path,
+                heading_id: sec.heading_id,
+                markdown: sec.body,
+                plain_text: plain,
+                char_len,
+            });
+            continue;
+        }
+
+        let blocks = split_fence_safe_blocks(&sec.body);
+        let mut acc = String::new();
+        for blk in blocks {
+            if !acc.is_empty() && acc.chars().count() + blk.chars().count() + 2 > limit {
+                let md = acc.trim().to_string();
+                let plain = extract_plain_text(&md);
+                let char_len = md.chars().count();
+                chunks.push(MarkdownChunk {
+                    index: chunks.len(),
+                    heading_path: sec.heading_path.clone(),
+                    heading_id: sec.heading_id.clone(),
+                    markdown: md,
+                    plain_text: plain,
+                    char_len,
+                });
+                acc.clear();
+            }
+            if !acc.is_empty() {
+                acc.push_str("\n\n");
+            }
+            acc.push_str(&blk);
+        }
+        if !acc.trim().is_empty() {
+            let md = acc.trim().to_string();
+            let plain = extract_plain_text(&md);
+            let char_len = md.chars().count();
+            chunks.push(MarkdownChunk {
+                index: chunks.len(),
+                heading_path: sec.heading_path,
+                heading_id: sec.heading_id,
+                markdown: md,
+                plain_text: plain,
+                char_len,
+            });
+        }
+    }
+
+    chunks
+}
+
+fn split_fence_safe_blocks(body: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut cur = String::new();
+    let mut in_fence = false;
+    let mut fence_char = b'`';
+    let mut fence_len = 0usize;
+
+    for raw_line in body.split_inclusive('\n') {
+        let lt = raw_line.trim_start();
+        let tb = lt.as_bytes();
+        if tb.len() >= 3 && (tb[0] == b'`' || tb[0] == b'~') {
+            let fc = tb[0];
+            let run = tb.iter().take_while(|&&c| c == fc).count();
+            if run >= 3 {
+                if !in_fence {
+                    in_fence = true;
+                    fence_char = fc;
+                    fence_len = run;
+                } else if fc == fence_char && run >= fence_len && lt[run..].trim().is_empty() {
+                    in_fence = false;
+                }
+            }
+        }
+
+        if !in_fence && raw_line.trim().is_empty() {
+            if !cur.trim().is_empty() {
+                blocks.push(cur.trim().to_string());
+                cur.clear();
+            }
+            continue;
+        }
+        cur.push_str(raw_line);
+    }
+
+    if !cur.trim().is_empty() {
+        blocks.push(cur.trim().to_string());
+    }
+    blocks
+}
+
+fn parse_atx_heading_line(trimmed_start: &str) -> Option<(u8, &str)> {
+    let bytes = trimmed_start.as_bytes();
+    let hashes = bytes.iter().take_while(|&&b| b == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    if bytes.get(hashes).copied() != Some(b' ') {
+        return None;
+    }
+    let title = trimmed_start[hashes + 1..]
+        .trim()
+        .trim_end_matches('#')
+        .trim();
+    if title.is_empty() {
+        None
+    } else {
+        Some((hashes as u8, title))
+    }
+}
+
+fn heading_level_num(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}
+
+/// Strip spoiler delimiters (`||`), resolve `:emoji:`, and omit bare `http(s)://` URLs
+/// so TTS never spells out raw URLs or markup characters.
+fn push_clean_plain_segment(out: &mut String, text: &str) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        // Strip `||` spoiler delimiters while keeping inner text
+        if bytes[i] == b'|' && i + 1 < len && bytes[i + 1] == b'|' {
+            i += 2;
+            continue;
+        }
+        // Skip bare http(s):// URLs so TTS doesn't read raw URL strings
+        if (bytes[i] == b'h' || bytes[i] == b'H')
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(')
+        {
+            let rest = &text[i..];
+            if (rest.len() >= 8 && rest.as_bytes()[..8].eq_ignore_ascii_case(b"https://"))
+                || (rest.len() >= 7 && rest.as_bytes()[..7].eq_ignore_ascii_case(b"http://"))
+            {
+                while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b')' {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        // Resolve :emoji: shortcode
+        if bytes[i] == b':' && i + 4 < len {
+            let max_end = (i + 15).min(len);
+            let mut j = i + 1;
+            let mut matched = false;
+            while j < max_end {
+                if bytes[j] == b':' {
+                    if let Some(em) = lookup_shortcode(&text[i + 1..j]) {
+                        out.push_str(em);
+                        i = j + 1;
+                        matched = true;
+                    }
+                    break;
+                }
+                if !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-') {
+                    break;
+                }
+                j += 1;
+            }
+            if matched {
+                continue;
+            }
+        }
+
+        // Copy next UTF-8 char
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+}
+
+fn collapse_plain_whitespace(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut nl_run = 0usize;
+    let mut prev_space = false;
+
+    for ch in s.chars() {
+        if ch == '\n' {
+            while out.ends_with(' ') {
+                out.pop();
+            }
+            if nl_run < 2 && !out.is_empty() {
+                out.push('\n');
+                nl_run += 1;
+            }
+            prev_space = false;
+        } else if ch == ' ' || ch == '\t' {
+            if !prev_space && !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            nl_run = 0;
+            prev_space = false;
+        }
+    }
+
+    out.trim().to_string()
+}

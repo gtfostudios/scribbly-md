@@ -1,0 +1,593 @@
+//! `scribbly-md` — Unified Cross-Platform CommonMark + GFM Markdown Engine.
+//!
+//! Exposed as:
+//! - Rust library (`rlib`) for OCR/document pipelines, CLIs, and backend services.
+//! - Native C-ABI shared library (`libscribbly_md.so` / `.dylib` / `.dll`) consumed in-process via FFI (`bindings/php/`).
+//! - Zero-dependency WebAssembly module (`wasm32-unknown-unknown`).
+//!
+//! Safety invariants:
+//! - Hard 2 MiB input ceiling (`MAX_INPUT_BYTES`) protects FPM/WASM/Android workers from paste bombs.
+//! - Every `extern "C"` entrypoint wraps work in `std::panic::catch_unwind`.
+//! - Memory returned by C-ABI functions MUST be freed via `scribbly_md_free(ptr, len)`.
+//! - Raw HTML in Markdown is always escaped; URLs are strictly allowlisted.
+
+mod embeds;
+mod emoji;
+mod escape;
+mod extract;
+mod highlight;
+mod inline;
+mod normalize;
+mod renderer;
+
+use std::collections::HashMap;
+use std::os::raw::c_char;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::slice;
+
+use serde::Deserialize;
+
+pub use extract::{chunk_markdown, extract_plain_text, extract_toc, MarkdownChunk, TocEntry};
+pub use normalize::normalize_markdown;
+
+/// Incremented when C-ABI surface changes (`2`: adds plain_text, toc_json, normalize, chunks_json).
+pub const SCRIBBLY_MD_ABI_VERSION: u32 = 2;
+
+/// Maximum input payload accepted over FFI/WASM (2 MiB) to guard worker memory.
+pub const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MentionTarget {
+    pub username: String,
+    pub href: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RenderOptions {
+    /// Convert single `\n` soft breaks inside paragraphs to `<br>` (chat/forum default).
+    pub soft_breaks: bool,
+    /// Auto-embed standalone YouTube & X/Twitter URLs on their own line.
+    pub auto_embeds: bool,
+    /// Auto-link inline bare `http(s)://` URLs inside prose (skips code blocks & active links).
+    pub autolink_urls: bool,
+    /// Zero-JS server-side syntax highlighting on fenced code blocks.
+    pub syntax_highlight: bool,
+    /// Emit deterministic `id="slug"` anchors on `<h1>`..`<h6>` (matches `extract_toc()` for Scrollspy).
+    pub heading_ids: bool,
+    /// Permit safe external `http(s)://` images (false = forum attachments only, matching legacy policy).
+    pub allow_external_images: bool,
+    /// Convert ASCII quotes/dashes to smart typographic punctuation.
+    pub smart_punctuation: bool,
+    /// Pre-resolved lowercase username -> MentionTarget map passed from PHP (avoids FFI callbacks).
+    pub mentions: HashMap<String, MentionTarget>,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            soft_breaks: true,
+            auto_embeds: true,
+            autolink_urls: true,
+            syntax_highlight: true,
+            heading_ids: true,
+            allow_external_images: false,
+            smart_punctuation: false,
+            mentions: HashMap::new(),
+        }
+    }
+}
+
+/// Primary Rust API: parse CommonMark + GFM + extensions into theme-safe HTML.
+pub fn render_markdown(input: &str, opts: &RenderOptions) -> String {
+    renderer::render(input, opts)
+}
+
+/// C-ABI return struct matching `include/scribbly_md.h`.
+#[repr(C)]
+pub struct ScribblyMdResult {
+    pub ptr: *mut c_char,
+    pub len: usize,
+    pub err: u32,
+}
+
+impl ScribblyMdResult {
+    const fn empty_ok() -> Self {
+        Self {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            err: 0,
+        }
+    }
+
+    const fn error(code: u32) -> Self {
+        Self {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            err: code,
+        }
+    }
+
+    fn from_string(s: String) -> Self {
+        if s.is_empty() {
+            return Self::empty_ok();
+        }
+        let boxed: Box<[u8]> = s.into_bytes().into_boxed_slice();
+        let len = boxed.len();
+        let ptr = Box::into_raw(boxed).cast::<c_char>();
+        Self { ptr, len, err: 0 }
+    }
+}
+
+/// Return the C-ABI version so callers can assert header/library parity on startup.
+#[no_mangle]
+pub extern "C" fn scribbly_md_abi_version() -> u32 {
+    SCRIBBLY_MD_ABI_VERSION
+}
+
+/// Shared panic-safe input reader for all C-ABI entrypoints.
+unsafe fn run_c_abi<F>(input: *const c_char, input_len: usize, f: F) -> ScribblyMdResult
+where
+    F: FnOnce(&str) -> String,
+{
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if input_len == 0 {
+            return ScribblyMdResult::empty_ok();
+        }
+        if input.is_null() {
+            return ScribblyMdResult::error(1);
+        }
+        if input_len > MAX_INPUT_BYTES {
+            return ScribblyMdResult::error(3);
+        }
+        // SAFETY: caller guarantees `input` is valid for `input_len` readable bytes.
+        let raw_bytes = unsafe { slice::from_raw_parts(input.cast::<u8>(), input_len) };
+        let md_str = String::from_utf8_lossy(raw_bytes);
+        ScribblyMdResult::from_string(f(md_str.as_ref()))
+    }));
+    match outcome {
+        Ok(res) => res,
+        Err(_) => ScribblyMdResult::error(2),
+    }
+}
+
+/// Render UTF-8 Markdown into HTML via C-ABI.
+///
+/// # Safety
+/// - Caller guarantees valid pointers for given lengths and MUST call `scribbly_md_free(ptr, len)`.
+#[no_mangle]
+pub unsafe extern "C" fn scribbly_md_render(
+    input: *const c_char,
+    input_len: usize,
+    opts_json: *const c_char,
+    opts_len: usize,
+) -> ScribblyMdResult {
+    run_c_abi(input, input_len, |md| {
+        let opts = if !opts_json.is_null() && opts_len > 0 {
+            // SAFETY: caller guarantees `opts_json` is valid for `opts_len` bytes.
+            let opt_bytes = unsafe { slice::from_raw_parts(opts_json.cast::<u8>(), opts_len) };
+            serde_json::from_slice::<RenderOptions>(opt_bytes).unwrap_or_default()
+        } else {
+            RenderOptions::default()
+        };
+        render_markdown(md, &opts)
+    })
+}
+
+/// Extract TTS/search-clean plain text from Markdown via C-ABI.
+///
+/// # Safety
+/// - Caller guarantees valid input pointer and MUST call `scribbly_md_free(ptr, len)`.
+#[no_mangle]
+pub unsafe extern "C" fn scribbly_md_plain_text(
+    input: *const c_char,
+    input_len: usize,
+) -> ScribblyMdResult {
+    run_c_abi(input, input_len, extract_plain_text)
+}
+
+/// Extract deterministic heading outline (`Vec<TocEntry>`) as JSON via C-ABI.
+///
+/// # Safety
+/// - Caller guarantees valid input pointer and MUST call `scribbly_md_free(ptr, len)`.
+#[no_mangle]
+pub unsafe extern "C" fn scribbly_md_toc_json(
+    input: *const c_char,
+    input_len: usize,
+) -> ScribblyMdResult {
+    run_c_abi(input, input_len, |md| {
+        let toc = extract_toc(md);
+        serde_json::to_string(&toc).unwrap_or_else(|_| "[]".to_string())
+    })
+}
+
+/// Normalize and repair noisy/OCR Markdown (tables, headings, fences, blank lines) via C-ABI.
+///
+/// # Safety
+/// - Caller guarantees valid input pointer and MUST call `scribbly_md_free(ptr, len)`.
+#[no_mangle]
+pub unsafe extern "C" fn scribbly_md_normalize(
+    input: *const c_char,
+    input_len: usize,
+) -> ScribblyMdResult {
+    run_c_abi(input, input_len, normalize_markdown)
+}
+
+/// Split Markdown into heading-aware RAG chunks as JSON via C-ABI.
+///
+/// # Safety
+/// - Caller guarantees valid input pointer and MUST call `scribbly_md_free(ptr, len)`.
+#[no_mangle]
+pub unsafe extern "C" fn scribbly_md_chunks_json(
+    input: *const c_char,
+    input_len: usize,
+    max_chars: usize,
+) -> ScribblyMdResult {
+    run_c_abi(input, input_len, |md| {
+        let limit = if max_chars == 0 { 1200 } else { max_chars };
+        let chunks = chunk_markdown(md, limit);
+        serde_json::to_string(&chunks).unwrap_or_else(|_| "[]".to_string())
+    })
+}
+
+/// Free a buffer previously returned by any `scribbly_md_*` C-ABI function.
+///
+/// # Safety
+/// - `ptr` and `len` MUST match an exact unfreed `ScribblyMdResult`.
+#[no_mangle]
+pub unsafe extern "C" fn scribbly_md_free(ptr: *mut c_char, len: usize) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: reconstructs the exact `Box<[u8]>` leaked by `ScribblyMdResult::from_string`.
+        let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr.cast::<u8>(), len);
+        unsafe {
+            drop(Box::from_raw(slice_ptr));
+        }
+    }));
+}
+
+// ============================================================================
+// Zero-dependency WebAssembly (`wasm32-unknown-unknown`) exports
+// ============================================================================
+#[cfg(target_arch = "wasm32")]
+mod wasm_abi {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LAST_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[no_mangle]
+    pub extern "C" fn scribbly_md_wasm_alloc(len: usize) -> *mut u8 {
+        if len == 0 {
+            return std::ptr::null_mut();
+        }
+        let mut buf = Vec::<u8>::with_capacity(len);
+        let ptr = buf.as_mut_ptr();
+        std::mem::forget(buf);
+        ptr
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn scribbly_md_wasm_dealloc(ptr: *mut u8, len: usize) {
+        if !ptr.is_null() && len > 0 {
+            // SAFETY: matches `scribbly_md_wasm_alloc(len)`.
+            unsafe {
+                drop(Vec::from_raw_parts(ptr, 0, len));
+            }
+        }
+    }
+
+    #[no_mangle]
+    pub extern "C" fn scribbly_md_wasm_result_ptr() -> *const u8 {
+        LAST_OUT.with(|cell| cell.borrow().as_ptr())
+    }
+
+    #[no_mangle]
+    pub extern "C" fn scribbly_md_wasm_result_len() -> usize {
+        LAST_OUT.with(|cell| cell.borrow().len())
+    }
+
+    unsafe fn run_wasm<F>(input_ptr: *const u8, input_len: usize, f: F) -> u32
+    where
+        F: FnOnce(&str) -> String,
+    {
+        if input_len == 0 {
+            LAST_OUT.with(|c| c.borrow_mut().clear());
+            return 0;
+        }
+        if input_ptr.is_null() {
+            return 1;
+        }
+        if input_len > MAX_INPUT_BYTES {
+            return 3;
+        }
+        // SAFETY: JS wrote `input_len` UTF-8 bytes to `input_ptr`.
+        let raw = unsafe { slice::from_raw_parts(input_ptr, input_len) };
+        let md = String::from_utf8_lossy(raw);
+        let out = f(md.as_ref());
+        LAST_OUT.with(|c| *c.borrow_mut() = out.into_bytes());
+        0
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn scribbly_md_wasm_render(
+        input_ptr: *const u8,
+        input_len: usize,
+        opts_ptr: *const u8,
+        opts_len: usize,
+    ) -> u32 {
+        unsafe {
+            run_wasm(input_ptr, input_len, |md| {
+                let opts = if !opts_ptr.is_null() && opts_len > 0 {
+                    let ob = slice::from_raw_parts(opts_ptr, opts_len);
+                    serde_json::from_slice::<RenderOptions>(ob).unwrap_or_default()
+                } else {
+                    RenderOptions::default()
+                };
+                render_markdown(md, &opts)
+            })
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn scribbly_md_wasm_plain_text(
+        input_ptr: *const u8,
+        input_len: usize,
+    ) -> u32 {
+        unsafe { run_wasm(input_ptr, input_len, extract_plain_text) }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn scribbly_md_wasm_toc_json(
+        input_ptr: *const u8,
+        input_len: usize,
+    ) -> u32 {
+        unsafe {
+            run_wasm(input_ptr, input_len, |md| {
+                serde_json::to_string(&extract_toc(md)).unwrap_or_else(|_| "[]".to_string())
+            })
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn scribbly_md_wasm_normalize(
+        input_ptr: *const u8,
+        input_len: usize,
+    ) -> u32 {
+        unsafe { run_wasm(input_ptr, input_len, normalize_markdown) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render_default(md: &str) -> String {
+        render_markdown(md, &RenderOptions::default())
+    }
+
+    #[test]
+    fn gfm_tables_with_and_without_outer_pipes_and_escaped_pipes() {
+        let md = "Use `x | y` in prose.\n\nCol A | Col B\n:--- | ---:\na \\| b | `c | d`";
+        let html = render_default(md);
+        assert!(html.contains(">x | y<"));
+        assert!(!html.contains("x \\| y"));
+        assert!(html.contains("<div class=\"overflow-x-auto my-4\">"));
+        assert!(html.contains("<table class=\"min-w-full"));
+        assert!(!html.contains("<table class=\"rounded"));
+        assert!(html.contains("text-left"));
+        assert!(html.contains("text-right"));
+        assert_eq!(html.matches("<td ").count(), 2);
+        assert!(html.contains("a | b"));
+        assert!(html.contains("c | d"));
+    }
+
+    #[test]
+    fn single_pipe_line_does_not_create_false_table() {
+        let html = render_default("| just a pipe line |");
+        assert!(!html.contains("<table"));
+    }
+
+    #[test]
+    fn nested_lists_tasklists_and_blockquotes() {
+        let md = "- parent\n  - child\n    - grandchild\n\n- [x] done\n- [ ] todo\n\n> outer\n>\n> > inner";
+        let html = render_default(md);
+        assert!(html.matches("<ul ").count() >= 3);
+        assert!(html.contains("&#10003;"));
+        assert!(html.contains("line-through text-text-muted"));
+        assert!(html.matches("<blockquote ").count() >= 2);
+    }
+
+    #[test]
+    fn gfm_alert_callouts_render_asides() {
+        let md = "> [!TIP]\n> Preload `libscribbly_md.so` for 10x speed.\n\n> [!WARNING]\n> Check AppArmor.";
+        let html = render_default(md);
+        assert!(html.contains("ui-prose-callout ui-prose-callout-tip"));
+        assert!(html.contains("<div class=\"ui-prose-callout-title\">Tip</div>"));
+        assert!(html.contains("ui-prose-callout ui-prose-callout-warning"));
+        assert!(html.contains("<div class=\"ui-prose-callout-title\">Warning</div>"));
+    }
+
+    #[test]
+    fn bare_url_autolinking_and_trailing_punctuation() {
+        let md = "Check https://example.org/forums (and https://example.com/a_(b)). Not `https://code.example.com`.";
+        let html = render_default(md);
+        assert!(html.contains("href=\"https://example.org/forums\""));
+        assert!(html.contains("href=\"https://example.com/a_(b)\""));
+        assert!(!html.contains("href=\"https://code.example.com\""));
+    }
+
+    #[test]
+    fn rich_formatting_inside_spoilers() {
+        let md = "Watch out: ||**Rust** wins by *42*|| and ||plain spoiler|| and ||unclosed";
+        let html = render_default(md);
+        assert_eq!(html.matches("data-spoiler-toggle=\"true\"").count(), 2);
+        assert!(html.contains("<strong class=\"font-bold text-text-primary\">Rust</strong>"));
+        assert!(html.contains("||unclosed"));
+    }
+
+    #[test]
+    fn syntax_highlighting_on_fenced_code_blocks() {
+        let md = "```rust\n// fast parser\npub fn answer() -> u32 { 42 }\n```\n\n```php\n$x = \"hello\";\n```";
+        let html = render_default(md);
+        assert!(html.contains("scribbly-hl-com"));
+        assert!(html.contains("scribbly-hl-kw"));
+        assert!(html.contains("scribbly-hl-fn"));
+        assert!(html.contains("scribbly-hl-num"));
+        assert!(html.contains("scribbly-hl-attr"));
+        assert!(html.contains("scribbly-hl-str"));
+    }
+
+    #[test]
+    fn headings_and_toc_anchors_match_with_dedup() {
+        let md = "# Overview\n\n## Deep Dive\n\n## Overview\n\n### Sub Section";
+        let html = render_default(md);
+        let toc = extract_toc(md);
+        assert_eq!(toc.len(), 4);
+        assert_eq!(toc[0].id, "overview");
+        assert_eq!(toc[1].id, "deep-dive");
+        assert_eq!(toc[2].id, "overview-2");
+        assert_eq!(toc[3].id, "sub-section");
+        for entry in &toc {
+            assert!(html.contains(&format!("id=\"{}\"", entry.id)));
+        }
+    }
+
+    #[test]
+    fn plain_text_strips_markup_urls_and_code_blocks_for_tts() {
+        let md = "# Hello **World** :fire:\n\nCheck [Example](https://example.org) or https://example.com/raw.\n\n||Secret plot||\n\n```rust\nfn hidden() {}\n```";
+        let plain = extract_plain_text(md);
+        assert!(plain.contains("Hello World 🔥"));
+        assert!(plain.contains("Check Example"));
+        assert!(plain.contains("Secret plot"));
+        assert!(!plain.contains("**"));
+        assert!(!plain.contains("https://"));
+        assert!(!plain.contains("fn hidden"));
+    }
+
+    #[test]
+    fn normalize_repairs_ocr_tables_headings_and_unclosed_fences() {
+        let raw = "\u{feff}##Summary\r\n\r\n\r\n\r\nCol A | Col B\r\n=== | ---:\r\nVal 1 | Val 2 | Extra\r\n\r\n```rust\nlet x = 1;";
+        let norm = normalize_markdown(raw);
+        assert!(norm.starts_with("## Summary\n\n"));
+        assert!(norm.contains("| Col A | Col B |  |"));
+        assert!(norm.contains("| --- | ---: | --- |"));
+        assert!(norm.contains("| Val 1 | Val 2 | Extra |"));
+        assert!(norm.ends_with("\n```"));
+    }
+
+    #[test]
+    fn heading_aware_rag_chunking() {
+        let md =
+            "# Guide\n\nIntro text.\n\n## Install\n\nRun deploy.\n\n### Verify\n\nCheck health.";
+        let chunks = chunk_markdown(md, 1000);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].heading_path, vec!["Guide"]);
+        assert_eq!(chunks[1].heading_path, vec!["Guide", "Install"]);
+        assert_eq!(chunks[2].heading_path, vec!["Guide", "Install", "Verify"]);
+        assert_eq!(chunks[2].heading_id.as_deref(), Some("verify"));
+    }
+
+    #[test]
+    fn code_blocks_cpp_tilde_and_mermaid() {
+        let md = "```c++\nint x = 1;\n```\n\n~~~rust\nfn main() {}\n~~~\n\n```mermaid\nflowchart LR\nA-->B\n```";
+        let html = render_default(md);
+        assert_eq!(html.matches("code-block-container").count(), 2);
+        assert!(html.contains("language-cpp"));
+        assert!(html.contains(">c++<"));
+        assert!(html.contains("<pre class=\"mermaid\">flowchart LR\nA--&gt;B</pre>"));
+    }
+
+    #[test]
+    fn spoilers_emoji_and_mentions_skip_code() {
+        let mut opts = RenderOptions::default();
+        opts.mentions.insert(
+            "alice".to_string(),
+            MentionTarget {
+                username: "Alice".to_string(),
+                href: "/profile?username=Alice".to_string(),
+            },
+        );
+        let md = "Hi @Alice :fire: ||secret :heart_eyes:|| and `@Alice :fire: ||nope||`";
+        let html = render_markdown(md, &opts);
+        assert_eq!(html.matches("data-mention-user=\"Alice\"").count(), 1);
+        assert!(html.contains("🔥"));
+        assert!(html.contains("😍"));
+        assert!(html.contains("data-spoiler-toggle=\"true\""));
+        assert!(html.contains("@Alice :fire: ||nope||"));
+    }
+
+    #[test]
+    fn embeds_attachments_and_draft_actions() {
+        let md = concat!(
+            "![Chart](/forums/attachments/42)\n\n",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ\n\n",
+            "https://x.com/example/status/1800000000000000001\n\n",
+            "[Approve & Send](action:approve_draft:7)"
+        );
+        let html = render_default(md);
+        assert!(html.contains("data-lightbox-src=\"/forums/attachments/42\""));
+        assert!(html.contains("data-youtube-id=\"dQw4w9WgXcQ\""));
+        assert!(html.contains("data-x-embed=\"true\""));
+        assert!(html.contains("data-draft-action=\"approve\""));
+        assert!(html.contains("Approve &amp; Send"));
+        assert!(!html.contains("&amp;amp;"));
+    }
+
+    #[test]
+    fn xss_and_placeholder_spoof_blocked() {
+        let md = "<script>alert(1)</script>\n\n[click](javascript:alert(1))\n\n<img src=x onerror=alert(1)>\n\n```js\nconst X = 1;\n```\n\nBLOCKCODEPLACEHOLDERID0";
+        let html = render_default(md);
+        let lower = html.to_ascii_lowercase();
+        assert!(!lower.contains("<script"));
+        assert!(!lower.contains("javascript:"));
+        assert!(!lower.contains("<img "));
+        assert!(html.contains("BLOCKCODEPLACEHOLDERID0"));
+    }
+
+    #[test]
+    fn c_abi_all_entrypoints_and_size_guard() {
+        assert_eq!(scribbly_md_abi_version(), 2);
+        let input = "# Title\n\n**Hello** :rocket:";
+        unsafe {
+            let res = scribbly_md_render(
+                input.as_ptr().cast::<c_char>(),
+                input.len(),
+                std::ptr::null(),
+                0,
+            );
+            assert_eq!(res.err, 0);
+            let out =
+                std::str::from_utf8(slice::from_raw_parts(res.ptr.cast::<u8>(), res.len)).unwrap();
+            assert!(out.contains("id=\"title\""));
+            assert!(out.contains("🚀"));
+            scribbly_md_free(res.ptr, res.len);
+
+            let pt = scribbly_md_plain_text(input.as_ptr().cast::<c_char>(), input.len());
+            assert_eq!(pt.err, 0);
+            let pt_str =
+                std::str::from_utf8(slice::from_raw_parts(pt.ptr.cast::<u8>(), pt.len)).unwrap();
+            assert!(pt_str.contains("Hello 🚀"));
+            scribbly_md_free(pt.ptr, pt.len);
+
+            let toc = scribbly_md_toc_json(input.as_ptr().cast::<c_char>(), input.len());
+            assert_eq!(toc.err, 0);
+            let toc_str =
+                std::str::from_utf8(slice::from_raw_parts(toc.ptr.cast::<u8>(), toc.len)).unwrap();
+            assert!(toc_str.contains("\"id\":\"title\""));
+            scribbly_md_free(toc.ptr, toc.len);
+
+            let too_big = scribbly_md_render(
+                input.as_ptr().cast::<c_char>(),
+                MAX_INPUT_BYTES + 1,
+                std::ptr::null(),
+                0,
+            );
+            assert_eq!(too_big.err, 3);
+        }
+    }
+}

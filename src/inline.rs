@@ -1,0 +1,332 @@
+//! Single-pass inline Markdown text scanner:
+//! handles `||spoiler||` (including cross-event open/close tokens), `:emoji:` shortcodes,
+//! verified `@mentions`, and inline bare `http(s)://` URL autolinking strictly inside text events
+//! (never inside code blocks, inline code, or active `<a>` links).
+
+use crate::emoji::lookup_shortcode;
+use crate::escape::{is_safe_url, push_escaped};
+use crate::RenderOptions;
+
+pub const SPOILER_OPEN_HTML: &str = "<button type=\"button\" class=\"ui-spoiler\" data-spoiler-toggle=\"true\" aria-expanded=\"false\" aria-label=\"Reveal spoiler\" data-tooltip=\"Reveal spoiler\"><span class=\"ui-spoiler-text\">";
+pub const SPOILER_CLOSE_HTML: &str = "</span></button>";
+
+/// Render plain text with inline extensions, supporting cross-event `||...||` spoilers.
+///
+/// `spoiler_open` tracks whether an opening `||` was emitted in an earlier `Event::Text` within
+/// the current block, and `has_later_spoiler_delim` indicates whether a matching closing `||`
+/// exists in a subsequent `Event::Text` of the same block (so an unmatched `||` stays literal).
+pub fn push_inline_text(
+    out: &mut String,
+    text: &str,
+    opts: &RenderOptions,
+    in_link: bool,
+    spoiler_open: &mut bool,
+    has_later_spoiler_delim: bool,
+) {
+    let bytes = text.as_bytes();
+
+    // Fast path: if none of our trigger bytes appear, jump straight to bulk HTML escaping.
+    let has_mention_map = !in_link && !opts.mentions.is_empty();
+    let check_urls = !in_link && opts.autolink_urls;
+    let mut needs_scan = false;
+    for &b in bytes {
+        if b == b'|'
+            || b == b':'
+            || (has_mention_map && b == b'@')
+            || (check_urls && (b == b'h' || b == b'H'))
+        {
+            needs_scan = true;
+            break;
+        }
+    }
+    if !needs_scan {
+        push_escaped(out, text);
+        return;
+    }
+
+    scan_segment(
+        out,
+        text,
+        opts,
+        in_link,
+        true,
+        spoiler_open,
+        has_later_spoiler_delim,
+    );
+}
+
+fn scan_segment(
+    out: &mut String,
+    text: &str,
+    opts: &RenderOptions,
+    in_link: bool,
+    allow_spoilers: bool,
+    spoiler_open: &mut bool,
+    has_later_spoiler_delim: bool,
+) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+
+        // 1. Inline spoiler delimiter: `||`
+        if allow_spoilers && !in_link && b == b'|' && i + 1 < len && bytes[i + 1] == b'|' {
+            if *spoiler_open {
+                // Close a cross-event spoiler opened earlier in this block
+                if i > plain_start {
+                    push_escaped(out, &text[plain_start..i]);
+                }
+                out.push_str(SPOILER_CLOSE_HTML);
+                *spoiler_open = false;
+                i += 2;
+                plain_start = i;
+                continue;
+            }
+            if let Some(close_rel) = find_spoiler_close(&text[i + 2..]) {
+                // Self-contained spoiler within this single text slice: ||hidden text||
+                let inner = &text[i + 2..i + 2 + close_rel];
+                if !inner.is_empty() {
+                    if i > plain_start {
+                        push_escaped(out, &text[plain_start..i]);
+                    }
+                    out.push_str(SPOILER_OPEN_HTML);
+                    let mut dummy = false;
+                    scan_segment(out, inner, opts, in_link, false, &mut dummy, false);
+                    out.push_str(SPOILER_CLOSE_HTML);
+                    i = i + 2 + close_rel + 2;
+                    plain_start = i;
+                    continue;
+                }
+            } else if has_later_spoiler_delim {
+                // Cross-event rich spoiler (e.g. ||**bold** secret||): open here, close in later Text
+                if i > plain_start {
+                    push_escaped(out, &text[plain_start..i]);
+                }
+                out.push_str(SPOILER_OPEN_HTML);
+                *spoiler_open = true;
+                i += 2;
+                plain_start = i;
+                continue;
+            }
+        }
+
+        // 2. Inline bare URL autolink: http://... or https://...
+        if !in_link && opts.autolink_urls && (b == b'h' || b == b'H') {
+            let prev_ok = i == 0 || is_url_boundary_prev(bytes[i - 1]);
+            if prev_ok {
+                if let Some((end_idx, clean_url)) = try_match_bare_url(text, i) {
+                    if i > plain_start {
+                        push_escaped(out, &text[plain_start..i]);
+                    }
+                    out.push_str("<a href=\"");
+                    push_escaped(out, clean_url);
+                    out.push_str(
+                        "\" class=\"text-accent hover:underline font-medium break-words\" target=\"_blank\" rel=\"noopener noreferrer\">",
+                    );
+                    push_escaped(out, clean_url);
+                    out.push_str("</a>");
+                    i = end_idx;
+                    plain_start = i;
+                    continue;
+                }
+            }
+        }
+
+        // 3. Emoji shortcode: :shortcode:
+        if b == b':' && i + 4 < len {
+            if let Some((end_idx, emoji_str)) = try_match_emoji(text, i) {
+                if i > plain_start {
+                    push_escaped(out, &text[plain_start..i]);
+                }
+                out.push_str(emoji_str);
+                i = end_idx;
+                plain_start = i;
+                continue;
+            }
+        }
+
+        // 4. Verified @mention: (?<![A-Za-z0-9_/])@([A-Za-z0-9_]{3,32})\b
+        if b == b'@' && !in_link && !opts.mentions.is_empty() {
+            let prev_ok = i == 0 || {
+                let p = bytes[i - 1];
+                !(p.is_ascii_alphanumeric() || p == b'_' || p == b'/')
+            };
+            if prev_ok {
+                if let Some((end_idx, username, href)) = try_match_mention(text, i, opts) {
+                    if i > plain_start {
+                        push_escaped(out, &text[plain_start..i]);
+                    }
+                    out.push_str("<a href=\"");
+                    push_escaped(out, href);
+                    out.push_str(
+                        "\" class=\"!font-bold !no-underline text-text-primary hover:text-accent hover:!underline transition-colors\" data-mention-user=\"",
+                    );
+                    push_escaped(out, username);
+                    out.push_str("\">@");
+                    push_escaped(out, username);
+                    out.push_str("</a>");
+                    i = end_idx;
+                    plain_start = i;
+                    continue;
+                }
+            }
+        }
+
+        i += 1;
+    }
+
+    if plain_start < len {
+        push_escaped(out, &text[plain_start..]);
+    }
+}
+
+#[inline]
+fn is_url_boundary_prev(b: u8) -> bool {
+    matches!(
+        b,
+        b' ' | b'\t' | b'\n' | b'\r' | b'(' | b'[' | b'{' | b'"' | b'\'' | b',' | b';'
+    )
+}
+
+/// Match an inline `http://...` or `https://...` URL, trimming trailing sentence punctuation
+/// and unbalanced closing brackets/parens.
+fn try_match_bare_url(text: &str, start: usize) -> Option<(usize, &str)> {
+    let rest = &text[start..];
+    let rb = rest.as_bytes();
+    let scheme_len = if rb.len() >= 8 && rb[..8].eq_ignore_ascii_case(b"https://") {
+        8
+    } else if rb.len() >= 7 && rb[..7].eq_ignore_ascii_case(b"http://") {
+        7
+    } else {
+        return None;
+    };
+
+    let mut end = scheme_len;
+    while end < rb.len() {
+        let c = rb[end];
+        if c.is_ascii_whitespace() || matches!(c, b'<' | b'>' | b'"' | b'\'' | b'`') {
+            break;
+        }
+        end += 1;
+    }
+
+    let mut slice = &rest[..end];
+    // Trim trailing punctuation and unbalanced `)` / `]`
+    while !slice.is_empty() {
+        let last = slice.as_bytes()[slice.len() - 1];
+        if matches!(last, b'.' | b',' | b';' | b':' | b'!' | b'?') {
+            slice = &slice[..slice.len() - 1];
+        } else if last == b')' {
+            let opens = slice.bytes().filter(|&x| x == b'(').count();
+            let closes = slice.bytes().filter(|&x| x == b')').count();
+            if closes > opens {
+                slice = &slice[..slice.len() - 1];
+            } else {
+                break;
+            }
+        } else if last == b']' {
+            let opens = slice.bytes().filter(|&x| x == b'[').count();
+            let closes = slice.bytes().filter(|&x| x == b']').count();
+            if closes > opens {
+                slice = &slice[..slice.len() - 1];
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+
+    // Must have a real host after scheme (at least 1 dot or localhost)
+    if slice.len() <= scheme_len + 2 {
+        return None;
+    }
+    let host_part = slice[scheme_len..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    if !host_part.contains('.') && !host_part.starts_with("localhost") {
+        return None;
+    }
+    if !is_safe_url(slice) {
+        return None;
+    }
+
+    Some((start + slice.len(), slice))
+}
+
+/// Find closing `||` on the same line (disallowing `|` and `\n` inside).
+fn find_spoiler_close(rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    let mut j = 0usize;
+    while j + 1 < bytes.len() {
+        let b = bytes[j];
+        if b == b'\n' {
+            return None;
+        }
+        if b == b'|' {
+            if bytes[j + 1] == b'|' {
+                return if j > 0 { Some(j) } else { None };
+            }
+            return None;
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Match `:shortcode:` starting at `start` (where `bytes[start] == b':'`).
+fn try_match_emoji(text: &str, start: usize) -> Option<(usize, &'static str)> {
+    let bytes = text.as_bytes();
+    let max_end = (start + 1 + 14).min(bytes.len());
+    let mut j = start + 1;
+    while j < max_end {
+        let b = bytes[j];
+        if b == b':' {
+            let code = &text[start + 1..j];
+            if let Some(emoji) = lookup_shortcode(code) {
+                return Some((j + 1, emoji));
+            }
+            return None;
+        }
+        if !(b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return None;
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Match `@username` against pre-resolved `opts.mentions` map (zero heap allocations).
+fn try_match_mention<'a>(
+    text: &str,
+    start: usize,
+    opts: &'a RenderOptions,
+) -> Option<(usize, &'a str, &'a str)> {
+    let bytes = text.as_bytes();
+    let mut j = start + 1;
+    let limit = (start + 1 + 32).min(bytes.len());
+    while j < limit && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+        j += 1;
+    }
+    let uname_len = j - (start + 1);
+    if uname_len < 3 {
+        return None;
+    }
+    if j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+        return None;
+    }
+    let mut lower_buf = [0u8; 32];
+    for (idx, &b) in bytes[start + 1..j].iter().enumerate() {
+        lower_buf[idx] = b.to_ascii_lowercase();
+    }
+    let lower = std::str::from_utf8(&lower_buf[..uname_len]).ok()?;
+    let target = opts.mentions.get(lower)?;
+    if target.username.is_empty() {
+        return None;
+    }
+    Some((j, target.username.as_str(), target.href.as_str()))
+}

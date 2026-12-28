@@ -66,6 +66,21 @@ pub struct MarkdownChunk {
     pub markdown: String,
     pub plain_text: String,
     pub char_len: usize,
+    /// Deterministic 64-bit FNV-1a hex digest of `markdown` for incremental RAG re-indexing.
+    pub content_hash: String,
+    /// UTF-8 byte start offset of the governing section in the trimmed source input.
+    pub start_byte: usize,
+    /// UTF-8 byte end offset of the governing section in the trimmed source input.
+    pub end_byte: usize,
+}
+
+fn fnv1a_64_hex(data: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in data {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 /// Generate a GitHub-style deterministic, deduplicated HTML anchor slug for heading text.
@@ -278,6 +293,8 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
         heading_path: Vec<String>,
         heading_id: Option<String>,
         body: String,
+        start_byte: usize,
+        end_byte: usize,
     }
 
     let mut sections: Vec<RawSection> = Vec::new();
@@ -286,6 +303,8 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
     let mut cur_path: Vec<String> = Vec::new();
     let mut cur_id: Option<String> = None;
     let mut cur_body = String::new();
+    let mut cur_start_byte: usize = 0;
+    let mut cursor_byte: usize = 0;
 
     let mut in_fence = false;
     let mut fence_char = b'`';
@@ -316,9 +335,12 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
                         heading_path: cur_path.clone(),
                         heading_id: cur_id.clone(),
                         body: cur_body.trim().to_string(),
+                        start_byte: cur_start_byte,
+                        end_byte: cursor_byte,
                     });
                     cur_body.clear();
                 }
+                cur_start_byte = cursor_byte;
                 while heading_stack.last().is_some_and(|(l, _)| *l >= lvl) {
                     heading_stack.pop();
                 }
@@ -330,6 +352,7 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
         }
 
         cur_body.push_str(raw_line);
+        cursor_byte += raw_line.len();
     }
 
     if !cur_body.trim().is_empty() {
@@ -337,6 +360,8 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
             heading_path: cur_path,
             heading_id: cur_id,
             body: cur_body.trim().to_string(),
+            start_byte: cur_start_byte,
+            end_byte: cursor_byte,
         });
     }
 
@@ -353,6 +378,7 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
         if sec.body.chars().count() <= limit {
             let plain = prepend_breadcrumb(breadcrumb.as_deref(), &extract_plain_text(&sec.body));
             let char_len = sec.body.chars().count();
+            let content_hash = fnv1a_64_hex(sec.body.as_bytes());
             chunks.push(MarkdownChunk {
                 index: chunks.len(),
                 heading_path: sec.heading_path,
@@ -360,6 +386,9 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
                 markdown: sec.body,
                 plain_text: plain,
                 char_len,
+                content_hash,
+                start_byte: sec.start_byte,
+                end_byte: sec.end_byte,
             });
             continue;
         }
@@ -371,6 +400,7 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
                 let md = acc.trim().to_string();
                 let plain = prepend_breadcrumb(breadcrumb.as_deref(), &extract_plain_text(&md));
                 let char_len = md.chars().count();
+                let content_hash = fnv1a_64_hex(md.as_bytes());
                 chunks.push(MarkdownChunk {
                     index: chunks.len(),
                     heading_path: sec.heading_path.clone(),
@@ -378,6 +408,9 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
                     markdown: md,
                     plain_text: plain,
                     char_len,
+                    content_hash,
+                    start_byte: sec.start_byte,
+                    end_byte: sec.end_byte,
                 });
                 acc.clear();
             }
@@ -390,6 +423,7 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
             let md = acc.trim().to_string();
             let plain = prepend_breadcrumb(breadcrumb.as_deref(), &extract_plain_text(&md));
             let char_len = md.chars().count();
+            let content_hash = fnv1a_64_hex(md.as_bytes());
             chunks.push(MarkdownChunk {
                 index: chunks.len(),
                 heading_path: sec.heading_path,
@@ -397,6 +431,9 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
                 markdown: md,
                 plain_text: plain,
                 char_len,
+                content_hash,
+                start_byte: sec.start_byte,
+                end_byte: sec.end_byte,
             });
         }
     }

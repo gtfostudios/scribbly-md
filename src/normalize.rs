@@ -28,7 +28,8 @@ pub fn normalize_markdown(input: &str) -> String {
         || stripped.contains('\u{fb01}')
         || stripped.contains('\u{fb02}')
         || stripped.contains('\u{fb03}')
-        || stripped.contains('\u{fb04}');
+        || stripped.contains('\u{fb04}')
+        || (!stripped.is_ascii() && stripped.chars().any(crate::escape::is_dangerous_invisible));
     let src = if needs_preclean {
         let mut s = String::with_capacity(stripped.len());
         let mut chars = stripped.chars().peekable();
@@ -42,6 +43,7 @@ pub fn normalize_markdown(input: &str) -> String {
                 }
                 '\u{00a0}' => s.push(' '),
                 '\u{200b}' | '\u{200c}' | '\u{200d}' => {}
+                c if crate::escape::is_dangerous_invisible(c) => {}
                 '\u{fb00}' => s.push_str("ff"),
                 '\u{fb01}' => s.push_str("fi"),
                 '\u{fb02}' => s.push_str("fl"),

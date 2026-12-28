@@ -23,7 +23,8 @@ use pulldown_cmark::{
 
 use crate::embeds::{extract_x_status, extract_youtube_id, push_x_embed, push_youtube_embed};
 use crate::escape::{
-    is_external_http_url, is_forum_attachment_url, is_safe_url, push_escaped, push_escaped_text,
+    is_allowed_image_host, is_external_http_url, is_forum_attachment_url, is_safe_url,
+    push_escaped, push_escaped_href, push_escaped_text, strip_dangerous_unicode,
 };
 use crate::extract::slugify_heading;
 use crate::highlight::push_highlighted;
@@ -94,6 +95,7 @@ struct ListItemState {
 /// and supports tiny bounded lookahead (for `TaskListMarker` peeking after `Start(Item)`).
 struct EventStream<'a> {
     parser: Parser<'a>,
+    pending: Option<Event<'a>>,
     lookahead: VecDeque<Event<'a>>,
     eof: bool,
 }
@@ -102,20 +104,26 @@ impl<'a> EventStream<'a> {
     fn new(parser: Parser<'a>) -> Self {
         Self {
             parser,
+            pending: None,
             lookahead: VecDeque::with_capacity(4),
             eof: false,
         }
     }
 
     fn pull_coalesced(&mut self) -> Option<Event<'a>> {
-        if self.eof {
-            return None;
-        }
-        let first = match self.parser.next() {
+        let first = match self.pending.take() {
             Some(ev) => ev,
             None => {
-                self.eof = true;
-                return None;
+                if self.eof {
+                    return None;
+                }
+                match self.parser.next() {
+                    Some(ev) => ev,
+                    None => {
+                        self.eof = true;
+                        return None;
+                    }
+                }
             }
         };
         if let Event::Text(mut text) = first {
@@ -131,7 +139,7 @@ impl<'a> EventStream<'a> {
                         buf.push_str(&next_t);
                     }
                     Some(other) => {
-                        self.lookahead.push_back(other);
+                        self.pending = Some(other);
                         break;
                     }
                     None => {
@@ -151,17 +159,17 @@ impl<'a> EventStream<'a> {
 
     fn next_event(&mut self) -> Option<Event<'a>> {
         if let Some(ev) = self.lookahead.pop_front() {
-            // If front was a Text pushed back? Only non-Text is pushed by pull_coalesced,
-            // so popping front is already coalesced.
             return Some(ev);
         }
         self.pull_coalesced()
     }
 
     fn ensure_lookahead(&mut self, count: usize) {
-        while self.lookahead.len() < count && !self.eof {
+        while self.lookahead.len() < count {
             if let Some(ev) = self.pull_coalesced() {
                 self.lookahead.push_back(ev);
+            } else {
+                break;
             }
         }
     }
@@ -212,10 +220,12 @@ fn render_internal<W: IoWrite>(
     out: &mut String,
     mut sink: Option<&mut W>,
 ) -> io::Result<()> {
+    // Strip invisible Unicode Tag smuggling (U+E0000..=U+E007F) and Bidi overrides (zero-alloc on ASCII).
+    let clean_unicode = strip_dangerous_unicode(input);
     // Normalize unescaped `|` inside backtick code spans on GFM table rows so AI-generated
     // tables like `| `MID | FWD` |` never split mid-code-span. Zero allocation fast path when unused.
-    let normalized = normalize_table_code_pipes(input);
-    let src = normalized.as_deref().unwrap_or(input);
+    let normalized = normalize_table_code_pipes(clean_unicode.as_ref());
+    let src = normalized.as_deref().unwrap_or(clean_unicode.as_ref());
 
     let mut cmark_opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
@@ -845,7 +855,7 @@ impl<'a> RendererState<'a> {
 
                 if is_safe_url(raw_url) {
                     self.out.push_str("<a href=\"");
-                    push_escaped(self.out, raw_url);
+                    push_escaped_href(self.out, raw_url);
                     if self.is_semantic() {
                         self.out.push('"');
                     } else {
@@ -1205,19 +1215,26 @@ impl<'a> RendererState<'a> {
             self.push_forum_attachment_figure(&img.url, &img.alt);
             return;
         }
-        if self.opts.allow_external_images && is_safe_url(&img.url) {
+        if self.opts.allow_external_images
+            && is_safe_url(&img.url)
+            && is_allowed_image_host(&img.url, &self.opts.image_host_allowlist)
+        {
             let alt_text = if img.alt.trim().is_empty() {
                 "Image"
             } else {
                 img.alt.trim()
             };
             self.out.push_str("<img src=\"");
-            push_escaped(self.out, &img.url);
+            push_escaped_href(self.out, &img.url);
             self.out.push_str("\" alt=\"");
             push_escaped(self.out, alt_text);
-            self.out.push_str(
-                "\" loading=\"lazy\" class=\"max-w-full max-h-96 rounded-xl border border-border-subtle my-2\" />",
-            );
+            if self.is_semantic() {
+                self.out.push_str("\" loading=\"lazy\">");
+            } else {
+                self.out.push_str(
+                    "\" loading=\"lazy\" class=\"max-w-full max-h-96 rounded-xl border border-border-subtle my-2\" />",
+                );
+            }
             return;
         }
         if !img.alt.is_empty() {

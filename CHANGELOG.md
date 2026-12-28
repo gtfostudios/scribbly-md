@@ -4,6 +4,22 @@ All notable changes to `scribbly-md` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-28
+### Security
+- **Invisible Unicode Smuggling Defense:** Automatically strips Unicode Tag block (`U+E0000..=U+E007F`) and Bidi override/isolate controls (`U+202A..=U+202E`, `U+2066..=U+2069`) in `render_markdown()` and `normalize_markdown()` with a zero-allocation ASCII fast path.
+- **Zero-Click Image Exfiltration Guard (`image_host_allowlist`):** Optional host allowlist in `RenderOptions` (exact host or `.domain` suffix, rejecting `user@host` authority spoofing) for AI chat UIs that allow external images only from trusted CDNs.
+- **CommonMark `HREF_SAFE` Percent-Encoding:** Escapes spaces and unsafe bytes in rendered `href` and `src` attributes (`push_escaped_href`).
+
+### Added
+- **Incremental RAG Chunk Metadata:** Added deterministic 64-bit FNV-1a `content_hash` and `start_byte` / `end_byte` section offsets to `MarkdownChunk` for incremental vector re-indexing and source span highlighting.
+- **CommonMark 0.31.2, GFM 0.29 & AI Security Conformance Suite:** Added `tests/spec_conformance.rs` (5 integration test groups, bringing total Rust tests to 26).
+
+### Fixed
+- **Tight list item event ordering (`EventStream::pull_coalesced`):** Separated `pending` lookbehind from `lookahead` in `src/renderer.rs` so peeking after `Start(Tag::Item)` never reorders `End(TagEnd::Item)` ahead of tight list item text (caught by the new CommonMark conformance suite).
+
+### Changed
+- **SIMD Attribute Escaping Fast Path:** Added `memchr3` + `memchr2` pre-scan to `push_escaped()` so clean HTML attributes copy in one bulk `memcpy`.
+
 ## [0.4.0] - 2026-12-26
 ### Security
 - **Strict O(n) Algorithmic DoS Hardening:** Eliminated quadratic lookahead in `render_inline_slice` (single reverse pass for cross-event `||spoiler||` tracking) and added short-circuit guards for unclosed `||` and `[[` delimiters in `src/inline.rs`. Locked with an adversarial 60 KB DoS unit test (`adversarial_linear_time_dos_immunity`).

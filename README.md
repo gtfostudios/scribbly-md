@@ -4,7 +4,7 @@ A fast, memory-safe CommonMark and GitHub Flavored Markdown engine written in Ru
 
 Named after the Australian scribbly gum (*Eucalyptus haemastoma*), whose smooth white bark is etched with natural "handwriting" trails.
 
-**Current status:** Pre-1.0 (`v0.4.0`) | **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+**Current status:** Pre-1.0 (`v0.4.1`) | **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
 [Install](INSTALL.md) | [Benchmarks](BENCHMARKS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md)
 
@@ -154,8 +154,8 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 - **Frontmatter (`YAML` & `TOML`):** Recognizes leading `---` and `+++` blocks, omits them from rendered HTML/plain text/TOC, and exposes them via `extract_frontmatter()`.
 - **Optional Modern Extensions:** LaTeX math passthrough (`$...$` and `$$...$$`), definition lists (`<dl>`/`<dt>`/`<dd>`), subscript/superscript (`~sub~`, `^sup^`), wikilinks (`[[Page]]`, `[[Page|Label]]`), GFM alert callouts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`), cross-event spoilers (`||**bold** secret||`), bare-URL autolinking, emoji shortcodes, pre-resolved `@mentions`, standalone YouTube/X auto-embeds, and Mermaid `<pre class="mermaid">` passthrough.
 - **Zero-JS Syntax Highlighting & CSS Custom Highlight API:** Byte-level lexer for 11 language families (`php`, `rust`, `js`/`ts`, `json`, `sql`, `bash`, `python`, `c`/`c++`/`c#`/`go`/`java`/`kotlin`, `html`/`xml`, `css`, `yaml`/`toml`) with a 64 KiB cap per block, a reference light/dark stylesheet at [`css/scribbly-hl.css`](css/scribbly-hl.css), and `highlight_ranges()` for zero-DOM-bloat browser `CSS.highlights`.
-- **Document, OCR & RAG Utilities:** `extract_plain_text`, `extract_toc`, `extract_frontmatter`, `normalize_markdown` (repairs BOMs, CRLF, PDF ligatures `fi`/`fl`/`ff`/`ffi`/`ffl`, NBSP/zero-width chars, OCR soft-hyphen line wraps, ragged tables, missing heading spaces, and unclosed fences), and `chunk_markdown` (heading-aware RAG chunker with breadcrumb prepending and table-header-repeating row splits).
-- **Hardened C-ABI & WASM:** 10-symbol C ABI (`include/scribbly_md.h`, ABI v4) with a zero-JSON `scribbly_md_render_flags` bitmask fast path, `std::panic::catch_unwind` on every boundary, strict $O(n)$ DoS immunity, a 2 MiB input limit, URL allowlisting, and mandatory raw-HTML escaping.
+- **Document, OCR & RAG Utilities:** `extract_plain_text`, `extract_toc`, `extract_frontmatter`, `normalize_markdown` (repairs BOMs, CRLF, PDF ligatures `fi`/`fl`/`ff`/`ffi`/`ffl`, NBSP/zero-width chars, Unicode Tag/Bidi smuggling, OCR soft-hyphen line wraps, ragged tables, missing heading spaces, and unclosed fences), and `chunk_markdown` (heading-aware RAG chunker with breadcrumb prepending, table-header-repeating row splits, deterministic `content_hash`, and `start_byte`/`end_byte` spans).
+- **Hardened C-ABI & WASM:** 10-symbol C ABI (`include/scribbly_md.h`, ABI v4) with a zero-JSON `scribbly_md_render_flags` bitmask fast path, `std::panic::catch_unwind` on every boundary, strict O(n) DoS immunity, a 2 MiB input limit, CommonMark `HREF_SAFE` percent-encoding, optional `image_host_allowlist` zero-click exfiltration defense, and mandatory raw-HTML escaping.
 
 ---
 
@@ -163,7 +163,7 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 
 | Suite | Command | Coverage |
 | :--- | :--- | :--- |
-| Rust unit + C-ABI tests | `cargo test` | 21 tests covering GFM tables, callouts, semantic mode, frontmatter, math, wikilinks, spoilers, syntax highlighting + ranges, TOC, OCR normalizer, table-repeating RAG chunker, XSS, adversarial O(n) DoS, C-ABI bounds |
+| Rust unit + spec + C-ABI tests | `cargo test` | 26 tests covering CommonMark 0.31.2, GFM 0.29, callouts, semantic mode, frontmatter, math, wikilinks, spoilers, syntax highlighting + ranges, TOC, OCR normalizer, table-repeating + hashed RAG chunker, Unicode smuggling, image host allowlist, adversarial O(n) DoS, C-ABI bounds |
 | Strict Clippy & format | `cargo fmt --check && cargo clippy --all-targets -- -D warnings` | Zero compiler or lint warnings on ARM64 and x86_64 |
 | PHP FFI smoke test | `SCRIBBLY_MD_LIB=./target/release/libscribbly_md.so php bindings/php/tests/smoke.php` | 10 live assertions across all 7 PHP FFI methods (ABI v4) |
 
@@ -171,6 +171,6 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 
 ## Help Us Test & License
 
-`scribbly-md` is pre-1.0 (`v0.4.0`). If you hit a CommonMark edge case, a syntax-highlighting quirk, or an FFI issue on your platform, please open an issue with the minimal Markdown input and your OS/PHP/Rust versions.
+`scribbly-md` is pre-1.0 (`v0.4.1`). If you hit a CommonMark edge case, a syntax-highlighting quirk, or an FFI issue on your platform, please open an issue with the minimal Markdown input and your OS/PHP/Rust versions.
 
 For security reports, see [SECURITY.md](SECURITY.md). Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

@@ -100,6 +100,10 @@ pub struct RenderOptions {
     pub sub_sup: bool,
     /// Enable `[[Page]]` and `[[Page|Label]]` wikilinks.
     pub wikilinks: bool,
+    /// Optional host allowlist for external images when `allow_external_images` is true
+    /// (e.g. `["cdn.example.com", ".example.org"]`). Empty = allow any safe http(s) host.
+    /// Prevents zero-click Markdown image data exfiltration in AI chat UIs.
+    pub image_host_allowlist: Vec<String>,
     /// Pre-resolved lowercase username -> MentionTarget map passed from callers (avoids FFI callbacks).
     pub mentions: HashMap<String, MentionTarget>,
 }
@@ -126,6 +130,7 @@ impl RenderOptions {
             definition_lists: (flags & SCRIBBLY_FLAG_DEFINITION_LISTS) != 0,
             sub_sup: (flags & SCRIBBLY_FLAG_SUB_SUP) != 0,
             wikilinks: (flags & SCRIBBLY_FLAG_WIKILINKS) != 0,
+            image_host_allowlist: Vec::new(),
             mentions: HashMap::new(),
         }
     }
@@ -147,6 +152,7 @@ impl Default for RenderOptions {
             definition_lists: false,
             sub_sup: false,
             wikilinks: false,
+            image_host_allowlist: Vec::new(),
             mentions: HashMap::new(),
         }
     }

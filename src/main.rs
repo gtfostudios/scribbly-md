@@ -40,8 +40,12 @@ fn print_help() {
            --no-highlight              Disable zero-JS syntax highlighting\n\
            --soft-breaks               Convert single newlines to <br>\n\
            --no-heading-ids            Omit id=\"slug\" anchors on headings\n\
-           --no-embeds                 Disable standalone YouTube/X embeds\n\
+           --embeds                    Enable standalone YouTube/X embeds\n\
+           --no-embeds                 Disable standalone YouTube/X embeds (default)\n\
            --no-autolink               Disable bare URL autolinking\n\
+           --no-spoilers               Disable ||spoiler|| inline spans\n\
+           --no-emoji                  Disable :shortcode: emoji replacement\n\
+           --local-images              Allow safe root-relative local images\n\
            --external-images           Allow safe external http(s):// images\n\
            --smart                     Enable smart typographic punctuation\n\
            --math                      Enable $inline$ and $$display$$ math\n\
@@ -122,8 +126,12 @@ fn main() {
             "--no-highlight" => opts.syntax_highlight = false,
             "--soft-breaks" => opts.soft_breaks = true,
             "--no-heading-ids" => opts.heading_ids = false,
+            "--embeds" => opts.auto_embeds = true,
             "--no-embeds" => opts.auto_embeds = false,
             "--no-autolink" => opts.autolink_urls = false,
+            "--no-spoilers" => opts.spoilers = false,
+            "--no-emoji" => opts.emoji_shortcodes = false,
+            "--local-images" => opts.allow_local_images = true,
             "--external-images" => opts.allow_external_images = true,
             "--smart" => opts.smart_punctuation = true,
             "--math" => opts.math = true,

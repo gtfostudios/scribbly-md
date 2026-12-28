@@ -3,14 +3,25 @@
 //! verified `@mentions`, and inline bare `http(s)://` URL autolinking strictly inside text events
 //! (never inside code blocks, inline code, or active `<a>` links).
 
-use memchr::{memchr2, memchr3};
+use memchr::{memchr, memchr2, memchr3};
 
 use crate::emoji::lookup_shortcode;
 use crate::escape::{is_safe_url, push_escaped, push_escaped_href, push_escaped_text};
-use crate::RenderOptions;
+use crate::{OutputStyle, RenderOptions};
 
-pub const SPOILER_OPEN_HTML: &str = "<button type=\"button\" class=\"ui-spoiler\" data-spoiler-toggle=\"true\" aria-expanded=\"false\" aria-label=\"Reveal spoiler\" data-tooltip=\"Reveal spoiler\"><span class=\"ui-spoiler-text\">";
-pub const SPOILER_CLOSE_HTML: &str = "</span></button>";
+pub const SPOILER_OPEN_SEMANTIC_HTML: &str =
+    "<span class=\"scribbly-spoiler\" role=\"button\" tabindex=\"0\" aria-expanded=\"false\">";
+pub const SPOILER_CLOSE_SEMANTIC_HTML: &str = "</span>";
+pub const SPOILER_OPEN_UTILITY_HTML: &str = "<button type=\"button\" class=\"ui-spoiler\" data-spoiler-toggle=\"true\" aria-expanded=\"false\" aria-label=\"Reveal spoiler\" data-tooltip=\"Reveal spoiler\"><span class=\"ui-spoiler-text\">";
+pub const SPOILER_CLOSE_UTILITY_HTML: &str = "</span></button>";
+
+#[inline]
+pub fn spoiler_tags(style: OutputStyle) -> (&'static str, &'static str) {
+    match style {
+        OutputStyle::Semantic => (SPOILER_OPEN_SEMANTIC_HTML, SPOILER_CLOSE_SEMANTIC_HTML),
+        OutputStyle::Utility => (SPOILER_OPEN_UTILITY_HTML, SPOILER_CLOSE_UTILITY_HTML),
+    }
+}
 
 /// Render plain text with inline extensions, supporting cross-event `||...||` spoilers.
 ///
@@ -27,18 +38,32 @@ pub fn push_inline_text(
 ) {
     let bytes = text.as_bytes();
 
-    // SIMD fast path: every `||spoiler||` contains `|`, every `:emoji:` and `http(s)://` contains `:`,
+    // SIMD fast path: skip prose without active inline delimiters at NEON/AVX2 speed.
+    // Every `||spoiler||` contains `|`, every `:emoji:` and `http(s)://` contains `:`,
     // every `@mention` contains `@`, and every `[[wikilink]]` contains `[`.
-    // Checking `:` instead of `h`/`H` lets `memchr2(b'|', b':', bytes)` skip prose without inline
-    // delimiters or colons at NEON/AVX2 speed.
-    let has_mention_map = !in_link && !opts.mentions.is_empty();
-    let needs_scan = if has_mention_map {
-        memchr3(b'|', b':', b'@', bytes).is_some()
-            || (opts.wikilinks && !in_link && memchr::memchr(b'[', bytes).is_some())
-    } else if opts.wikilinks && !in_link {
-        memchr3(b'|', b':', b'[', bytes).is_some()
-    } else {
-        memchr2(b'|', b':', bytes).is_some()
+    let need_pipe = opts.spoilers && !in_link;
+    let need_colon = opts.emoji_shortcodes || (!in_link && opts.autolink_urls);
+    let need_at = !in_link && !opts.mentions.is_empty();
+    let need_bracket = opts.wikilinks && !in_link;
+    let needs_scan = match (need_pipe, need_colon, need_at, need_bracket) {
+        (false, false, false, false) => false,
+        (true, false, false, false) => memchr(b'|', bytes).is_some(),
+        (false, true, false, false) => memchr(b':', bytes).is_some(),
+        (false, false, true, false) => memchr(b'@', bytes).is_some(),
+        (false, false, false, true) => memchr(b'[', bytes).is_some(),
+        (true, true, false, false) => memchr2(b'|', b':', bytes).is_some(),
+        (true, false, true, false) => memchr2(b'|', b'@', bytes).is_some(),
+        (true, false, false, true) => memchr2(b'|', b'[', bytes).is_some(),
+        (false, true, true, false) => memchr2(b':', b'@', bytes).is_some(),
+        (false, true, false, true) => memchr2(b':', b'[', bytes).is_some(),
+        (false, false, true, true) => memchr2(b'@', b'[', bytes).is_some(),
+        (true, true, true, false) => memchr3(b'|', b':', b'@', bytes).is_some(),
+        (true, true, false, true) => memchr3(b'|', b':', b'[', bytes).is_some(),
+        (true, false, true, true) => memchr3(b'|', b'@', b'[', bytes).is_some(),
+        (false, true, true, true) => memchr3(b':', b'@', b'[', bytes).is_some(),
+        (true, true, true, true) => {
+            memchr3(b'|', b':', b'@', bytes).is_some() || memchr(b'[', bytes).is_some()
+        }
     };
     if !needs_scan {
         push_escaped_text(out, text);
@@ -77,13 +102,20 @@ fn scan_segment(
         let b = bytes[i];
 
         // 1. Inline spoiler delimiter: `||`
-        if allow_spoilers && !in_link && b == b'|' && i + 1 < len && bytes[i + 1] == b'|' {
+        if allow_spoilers
+            && opts.spoilers
+            && !in_link
+            && b == b'|'
+            && i + 1 < len
+            && bytes[i + 1] == b'|'
+        {
+            let (spoiler_open_html, spoiler_close_html) = spoiler_tags(opts.output_style);
             if *spoiler_open {
                 // Close a cross-event spoiler opened earlier in this block
                 if i > plain_start {
                     push_escaped_text(out, &text[plain_start..i]);
                 }
-                out.push_str(SPOILER_CLOSE_HTML);
+                out.push_str(spoiler_close_html);
                 *spoiler_open = false;
                 i += 2;
                 plain_start = i;
@@ -97,10 +129,10 @@ fn scan_segment(
                         if i > plain_start {
                             push_escaped_text(out, &text[plain_start..i]);
                         }
-                        out.push_str(SPOILER_OPEN_HTML);
+                        out.push_str(spoiler_open_html);
                         let mut dummy = false;
                         scan_segment(out, inner, opts, in_link, false, &mut dummy, false);
-                        out.push_str(SPOILER_CLOSE_HTML);
+                        out.push_str(spoiler_close_html);
                         i = i + 2 + close_rel + 2;
                         plain_start = i;
                         continue;
@@ -112,7 +144,7 @@ fn scan_segment(
                         if i > plain_start {
                             push_escaped_text(out, &text[plain_start..i]);
                         }
-                        out.push_str(SPOILER_OPEN_HTML);
+                        out.push_str(spoiler_open_html);
                         *spoiler_open = true;
                         i += 2;
                         plain_start = i;
@@ -178,7 +210,7 @@ fn scan_segment(
         }
 
         // 3. Emoji shortcode: :shortcode:
-        if b == b':' && i + 4 < len {
+        if opts.emoji_shortcodes && b == b':' && i + 4 < len {
             if let Some((end_idx, emoji_str)) = try_match_emoji(text, i) {
                 if i > plain_start {
                     push_escaped(out, &text[plain_start..i]);

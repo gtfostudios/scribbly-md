@@ -2,11 +2,17 @@
 
 ## Planned
 
-- Rerun `BENCHMARKS.md` on an idle 4-core host to publish uncontended wall-clock throughput and PHP `p99` latency (the v0.4.2 single-session run ran under host load average 39.06 to 30.05).
-- Emit optional `title` attributes on `<img>` elements in `emit_image()` (9 examples in `spec.txt` currently omit `title`).
-- Publish crate to crates.io and PHP bindings to Packagist once `RenderOptions` stabilizes for `1.0`.
+- Rerun `BENCHMARKS.md` on an idle 4-core host to publish uncontended `v0.5.0` wall-clock throughput and PHP `p99` latency (the `v0.4.2` baseline run ran under host load average 39.06 to 30.05).
+- Publish crate to crates.io and PHP bindings to Packagist (metadata is ready in `Cargo.toml` and `bindings/php/composer.json`).
 - Optional per-tag custom CSS class map overrides inside `RenderOptions` for custom design systems.
 - Prebuilt GitHub Release binaries for `macos-arm64` and `wasm32` (Linux `arm64`/`amd64` `.deb`/`.rpm` and APT packages are already available).
+
+## Completed in v0.5.0
+
+- C-ABI v5 with clean Practical GFM + Docs defaults (`Semantic` default, `SCRIBBLY_FLAG_UTILITY` on bit 0), `RenderOptions::chat()`, and `RenderOptions::strict_gfm()`.
+- Removed all app-specific residue and replaced with generic `allow_local_images`, `local_image_prefixes`, `spoilers`, and `emoji_shortcodes` toggles.
+- Preserved escaped `<img title="...">` attributes (`spec.txt` `delta_img_title_omitted` dropped from `9` to `0`, `discrepancy=0`).
+- Added standalone WCAG-AA `css/scribbly-prose.css`, crates.io/Packagist metadata, expanded PHP smoke tests (14 assertions), and CPU-time DoS test measurement via `/proc/self/stat`.
 
 ## Completed in v0.4.2
 

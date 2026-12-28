@@ -3,6 +3,27 @@
   "description": "Zero-dependency PHP 8.2+ FFI bindings for scribbly-md (SIMD Rust CommonMark + GFM Markdown renderer, syntax highlighter, TOC, OCR normalizer, and RAG chunker).",
   "type": "library",
   "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/gtfostudios/scribbly-md",
+  "keywords": [
+    "markdown",
+    "commonmark",
+    "gfm",
+    "ffi",
+    "rust",
+    "syntax-highlighting",
+    "rag",
+    "ocr"
+  ],
+  "authors": [
+    {
+      "name": "GTFO Studios",
+      "homepage": "https://github.com/gtfostudios"
+    }
+  ],
+  "support": {
+    "issues": "https://github.com/gtfostudios/scribbly-md/issues",
+    "source": "https://github.com/gtfostudios/scribbly-md"
+  },
   "require": {
     "php": ">=8.2",
     "ext-ffi": "*",

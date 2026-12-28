@@ -1,6 +1,6 @@
 # scribbly-md PHP 8.2+ FFI Bindings
 
-Zero-dependency PHP 8.2 to 8.5 FFI wrapper (`Scribbly\Md\Markdown`) backed by `libscribbly_md.{so,dylib,dll}` (`SCRIBBLY_MD_ABI_VERSION = 4`).
+Zero-dependency PHP 8.2 to 8.5 FFI wrapper (`Scribbly\Md\Markdown`) backed by `libscribbly_md.{so,dylib,dll}` (`SCRIBBLY_MD_ABI_VERSION = 5`).
 
 ## Setup
 
@@ -13,11 +13,29 @@ For zero-overhead PHP-FPM preloading (recommended in production so `ffi.enable =
 
 1. Copy `scribbly_md_preload.h.example` to `/etc/php/8.5/scribbly_md_preload.h` (adjust the `FFI_LIB` path if needed).
 2. Add `-d ffi.preload=/etc/php/8.5/scribbly_md_preload.h` to your `php-fpm` unit or `php.ini`.
-3. `Scribbly\Md\Markdown` will automatically resolve `FFI::scope('scribbly_md')` first before falling back to `FFI::cdef()`.
+3. `Scribbly\Md\Markdown` automatically resolves `FFI::scope('scribbly_md')` first before falling back to `FFI::cdef()`.
+
+## Defaults (`v0.5.0`)
+
+`Markdown::render($md)` uses the zero-JSON `scribbly_md_render_flags` bitmask fast path with Practical GFM + Docs defaults:
+
+- `output_style`: `'semantic'` (pass `'utility'` for styled callout/code/embed markup paired with `css/scribbly-prose.css`)
+- `soft_breaks`: `false`
+- `auto_embeds`: `false`
+- `autolink_urls`: `true`
+- `syntax_highlight`: `true`
+- `heading_ids`: `true`
+- `frontmatter`: `true`
+- `spoilers`: `true`
+- `emoji_shortcodes`: `true`
+- `allow_local_images`: `false`
+- `allow_external_images`: `false`
+
+When `mentions`, `image_host_allowlist`, or `local_image_prefixes` is non-empty, `render()` falls back to the JSON `scribbly_md_render` entrypoint automatically.
 
 ## Methods
 
-- `Markdown::render(string $markdown, array $options = []): ?string` (uses zero-JSON `scribbly_md_render_flags` bitmask fast path automatically when `mentions` is empty)
+- `Markdown::render(string $markdown, array $options = []): ?string`
 - `Markdown::highlightRanges(string $lang, string $code): ?array`
 - `Markdown::frontmatter(string $markdown): ?array`
 - `Markdown::plainText(string $markdown): ?string`

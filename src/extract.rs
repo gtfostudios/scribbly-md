@@ -139,7 +139,6 @@ pub fn extract_plain_text(input: &str) -> String {
     let mut in_code_block = false;
     let mut in_image = false;
     let mut in_metadata = false;
-    let mut skip_draft_action = false;
     let mut first_cell_in_row = true;
 
     for ev in Parser::new_ext(input, opts) {
@@ -161,12 +160,6 @@ pub fn extract_plain_text(input: &str) -> String {
             }
             continue;
         }
-        if skip_draft_action {
-            if matches!(ev, Event::End(TagEnd::Link)) {
-                skip_draft_action = false;
-            }
-            continue;
-        }
 
         match ev {
             Event::Start(Tag::MetadataBlock(_)) => {
@@ -177,11 +170,6 @@ pub fn extract_plain_text(input: &str) -> String {
             }
             Event::Start(Tag::Image { .. }) => {
                 in_image = true;
-            }
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                if dest_url.trim().starts_with("action:") {
-                    skip_draft_action = true;
-                }
             }
             Event::Start(Tag::TableRow | Tag::TableHead) => {
                 first_cell_in_row = true;

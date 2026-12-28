@@ -34,11 +34,12 @@ pub use extract::{
 pub use highlight::{highlight_ranges, HighlightRange};
 pub use normalize::normalize_markdown;
 
-/// Incremented when C-ABI surface changes (`4`: adds zero-JSON `render_flags` bitmask + `highlight_ranges_json`).
-pub const SCRIBBLY_MD_ABI_VERSION: u32 = 4;
+/// Incremented when C-ABI surface changes (`5`: Semantic default, `FLAG_UTILITY` on bit 0,
+/// local images / spoilers / emoji flags, `<img title>`, zero private-app residue).
+pub const SCRIBBLY_MD_ABI_VERSION: u32 = 5;
 
 // Bitmask flags for `scribbly_md_render_flags` (zero-JSON C-ABI / PHP FFI fast path)
-pub const SCRIBBLY_FLAG_SEMANTIC: u32 = 1 << 0;
+pub const SCRIBBLY_FLAG_UTILITY: u32 = 1 << 0;
 pub const SCRIBBLY_FLAG_SOFT_BREAKS: u32 = 1 << 1;
 pub const SCRIBBLY_FLAG_AUTO_EMBEDS: u32 = 1 << 2;
 pub const SCRIBBLY_FLAG_AUTOLINK_URLS: u32 = 1 << 3;
@@ -51,6 +52,9 @@ pub const SCRIBBLY_FLAG_MATH: u32 = 1 << 9;
 pub const SCRIBBLY_FLAG_DEFINITION_LISTS: u32 = 1 << 10;
 pub const SCRIBBLY_FLAG_SUB_SUP: u32 = 1 << 11;
 pub const SCRIBBLY_FLAG_WIKILINKS: u32 = 1 << 12;
+pub const SCRIBBLY_FLAG_ALLOW_LOCAL_IMAGES: u32 = 1 << 13;
+pub const SCRIBBLY_FLAG_SPOILERS: u32 = 1 << 14;
+pub const SCRIBBLY_FLAG_EMOJI_SHORTCODES: u32 = 1 << 15;
 
 /// Maximum input payload accepted over FFI/WASM (2 MiB) to guard worker memory.
 pub const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
@@ -64,19 +68,19 @@ pub struct MentionTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputStyle {
-    /// Clean, minimal semantic HTML5 with no CSS framework utility classes.
+    /// Clean, minimal semantic HTML5 with no CSS framework utility classes (default).
+    #[default]
     Semantic,
     /// Styled utility-class HTML with copyable code-block headers and styled callouts/tables.
-    #[default]
     Utility,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct RenderOptions {
-    /// HTML output style: `"utility"` (default) or `"semantic"` (clean framework-free HTML5).
+    /// HTML output style: `"semantic"` (default, clean framework-free HTML5) or `"utility"`.
     pub output_style: OutputStyle,
-    /// Convert single `\n` soft breaks inside paragraphs to `<br>` (chat/forum default).
+    /// Convert single `\n` soft breaks inside paragraphs to `<br>` (false in docs default; true in `chat()`).
     pub soft_breaks: bool,
     /// Auto-embed standalone YouTube & X/Twitter URLs on their own line.
     pub auto_embeds: bool,
@@ -86,8 +90,10 @@ pub struct RenderOptions {
     pub syntax_highlight: bool,
     /// Emit deterministic `id="slug"` anchors on `<h1>`..`<h6>` (matches `extract_toc()`).
     pub heading_ids: bool,
-    /// Permit safe external `http(s)://` images (false = relative attachment paths only).
+    /// Permit safe external `http(s)://` images.
     pub allow_external_images: bool,
+    /// Permit safe root-relative local image paths (`/path/...`, rejecting `//`, `..`, `\`, controls).
+    pub allow_local_images: bool,
     /// Convert ASCII quotes/dashes to smart typographic punctuation.
     pub smart_punctuation: bool,
     /// Parse and omit YAML (`---`) / TOML (`+++`) frontmatter blocks from HTML output.
@@ -100,6 +106,13 @@ pub struct RenderOptions {
     pub sub_sup: bool,
     /// Enable `[[Page]]` and `[[Page|Label]]` wikilinks.
     pub wikilinks: bool,
+    /// Enable `||spoiler||` inline spans (interactive toggle `<button>` in Utility mode).
+    pub spoilers: bool,
+    /// Enable `:shortcode:` Unicode emoji replacement.
+    pub emoji_shortcodes: bool,
+    /// Optional prefix allowlist for local images when `allow_local_images` is true
+    /// (e.g. `["/uploads/", "/assets/"]`). Empty = allow any safe root-relative path.
+    pub local_image_prefixes: Vec<String>,
     /// Optional host allowlist for external images when `allow_external_images` is true
     /// (e.g. `["cdn.example.com", ".example.org"]`). Empty = allow any safe http(s) host.
     /// Prevents zero-click Markdown image data exfiltration in AI chat UIs.
@@ -109,14 +122,46 @@ pub struct RenderOptions {
 }
 
 impl RenderOptions {
+    /// Preset for interactive chat/forum UIs: soft breaks, auto-embeds, spoilers, emoji, and highlighting.
+    pub fn chat() -> Self {
+        Self {
+            output_style: OutputStyle::Semantic,
+            soft_breaks: true,
+            auto_embeds: true,
+            autolink_urls: true,
+            syntax_highlight: true,
+            heading_ids: true,
+            frontmatter: true,
+            spoilers: true,
+            emoji_shortcodes: true,
+            ..Self::default()
+        }
+    }
+
+    /// Strict CommonMark + GFM preset with extensions, autolink, highlighting, spoilers, and emoji disabled.
+    pub fn strict_gfm() -> Self {
+        Self {
+            output_style: OutputStyle::Semantic,
+            soft_breaks: false,
+            auto_embeds: false,
+            autolink_urls: false,
+            syntax_highlight: false,
+            heading_ids: false,
+            frontmatter: false,
+            spoilers: false,
+            emoji_shortcodes: false,
+            ..Self::default()
+        }
+    }
+
     /// Construct `RenderOptions` directly from a packed `SCRIBBLY_FLAG_*` bitmask (zero JSON parsing).
     #[inline]
     pub fn from_flags(flags: u32) -> Self {
         Self {
-            output_style: if (flags & SCRIBBLY_FLAG_SEMANTIC) != 0 {
-                OutputStyle::Semantic
-            } else {
+            output_style: if (flags & SCRIBBLY_FLAG_UTILITY) != 0 {
                 OutputStyle::Utility
+            } else {
+                OutputStyle::Semantic
             },
             soft_breaks: (flags & SCRIBBLY_FLAG_SOFT_BREAKS) != 0,
             auto_embeds: (flags & SCRIBBLY_FLAG_AUTO_EMBEDS) != 0,
@@ -124,12 +169,16 @@ impl RenderOptions {
             syntax_highlight: (flags & SCRIBBLY_FLAG_SYNTAX_HIGHLIGHT) != 0,
             heading_ids: (flags & SCRIBBLY_FLAG_HEADING_IDS) != 0,
             allow_external_images: (flags & SCRIBBLY_FLAG_ALLOW_EXTERNAL_IMAGES) != 0,
+            allow_local_images: (flags & SCRIBBLY_FLAG_ALLOW_LOCAL_IMAGES) != 0,
             smart_punctuation: (flags & SCRIBBLY_FLAG_SMART_PUNCTUATION) != 0,
             frontmatter: (flags & SCRIBBLY_FLAG_FRONTMATTER) != 0,
             math: (flags & SCRIBBLY_FLAG_MATH) != 0,
             definition_lists: (flags & SCRIBBLY_FLAG_DEFINITION_LISTS) != 0,
             sub_sup: (flags & SCRIBBLY_FLAG_SUB_SUP) != 0,
             wikilinks: (flags & SCRIBBLY_FLAG_WIKILINKS) != 0,
+            spoilers: (flags & SCRIBBLY_FLAG_SPOILERS) != 0,
+            emoji_shortcodes: (flags & SCRIBBLY_FLAG_EMOJI_SHORTCODES) != 0,
+            local_image_prefixes: Vec::new(),
             image_host_allowlist: Vec::new(),
             mentions: HashMap::new(),
         }
@@ -139,19 +188,23 @@ impl RenderOptions {
 impl Default for RenderOptions {
     fn default() -> Self {
         Self {
-            output_style: OutputStyle::Utility,
-            soft_breaks: true,
-            auto_embeds: true,
+            output_style: OutputStyle::Semantic,
+            soft_breaks: false,
+            auto_embeds: false,
             autolink_urls: true,
             syntax_highlight: true,
             heading_ids: true,
             allow_external_images: false,
+            allow_local_images: false,
             smart_punctuation: false,
             frontmatter: true,
             math: false,
             definition_lists: false,
             sub_sup: false,
             wikilinks: false,
+            spoilers: true,
+            emoji_shortcodes: true,
+            local_image_prefixes: Vec::new(),
             image_host_allowlist: Vec::new(),
             mentions: HashMap::new(),
         }
@@ -564,10 +617,18 @@ mod tests {
         render_markdown(md, &RenderOptions::default())
     }
 
+    fn render_utility(md: &str) -> String {
+        let opts = RenderOptions {
+            output_style: OutputStyle::Utility,
+            ..RenderOptions::chat()
+        };
+        render_markdown(md, &opts)
+    }
+
     #[test]
     fn gfm_tables_with_and_without_outer_pipes_and_escaped_pipes() {
         let md = "Use `x | y` in prose.\n\nCol A | Col B\n:--- | ---:\na \\| b | `c | d`";
-        let html = render_default(md);
+        let html = render_utility(md);
         assert!(html.contains(">x | y<"));
         assert!(!html.contains("x \\| y"));
         assert!(html.contains("<div class=\"overflow-x-auto my-4\">"));
@@ -589,7 +650,7 @@ mod tests {
     #[test]
     fn nested_lists_tasklists_and_blockquotes() {
         let md = "- parent\n  - child\n    - grandchild\n\n- [x] done\n- [ ] todo\n\n> outer\n>\n> > inner";
-        let html = render_default(md);
+        let html = render_utility(md);
         assert!(html.matches("<ul ").count() >= 3);
         assert!(html.contains("&#10003;"));
         assert!(html.contains("line-through text-text-muted"));
@@ -599,7 +660,7 @@ mod tests {
     #[test]
     fn gfm_alert_callouts_render_asides() {
         let md = "> [!TIP]\n> Preload `libscribbly_md.so` for 10x speed.\n\n> [!WARNING]\n> Check AppArmor.";
-        let html = render_default(md);
+        let html = render_utility(md);
         assert!(html.contains("ui-prose-callout ui-prose-callout-tip"));
         assert!(html.contains("<div class=\"ui-prose-callout-title\">Tip</div>"));
         assert!(html.contains("ui-prose-callout ui-prose-callout-warning"));
@@ -618,10 +679,28 @@ mod tests {
     #[test]
     fn rich_formatting_inside_spoilers() {
         let md = "Watch out: ||**Rust** wins by *42*|| and ||plain spoiler|| and ||unclosed";
-        let html = render_default(md);
-        assert_eq!(html.matches("data-spoiler-toggle=\"true\"").count(), 2);
-        assert!(html.contains("<strong class=\"font-bold text-text-primary\">Rust</strong>"));
-        assert!(html.contains("||unclosed"));
+        let util_html = render_utility(md);
+        assert_eq!(util_html.matches("data-spoiler-toggle=\"true\"").count(), 2);
+        assert!(util_html.contains("<strong class=\"font-bold text-text-primary\">Rust</strong>"));
+        assert!(util_html.contains("||unclosed"));
+
+        let sem_html = render_default(md);
+        assert_eq!(sem_html.matches("class=\"scribbly-spoiler\"").count(), 2);
+        assert!(sem_html.contains("role=\"button\" tabindex=\"0\" aria-expanded=\"false\""));
+        assert!(sem_html.contains("<strong>Rust</strong>"));
+        assert!(sem_html.contains("||unclosed"));
+        assert!(!sem_html.contains("</button>"));
+
+        // Trigger close_dangling_spoiler(): later `||` is inside a link, so opening `||` sees
+        // has_later_spoiler_delim=true, then link skips closing it, forcing block-end closure.
+        let dangling_sem = render_default("||**bold** [x ||](https://example.org)");
+        assert!(dangling_sem.contains("class=\"scribbly-spoiler\""));
+        assert!(dangling_sem.contains("</span></p>"));
+        assert!(!dangling_sem.contains("</button>"));
+
+        let dangling_util = render_utility("||**bold** [x ||](https://example.org)");
+        assert!(dangling_util.contains("data-spoiler-toggle=\"true\""));
+        assert!(dangling_util.contains("</span></button></p>"));
     }
 
     #[test]
@@ -689,7 +768,7 @@ mod tests {
     #[test]
     fn code_blocks_cpp_tilde_and_mermaid() {
         let md = "```c++\nint x = 1;\n```\n\n~~~rust\nfn main() {}\n~~~\n\n```mermaid\nflowchart LR\nA-->B\n```";
-        let html = render_default(md);
+        let html = render_utility(md);
         assert_eq!(html.matches("code-block-container").count(), 2);
         assert!(html.contains("language-cpp"));
         assert!(html.contains(">c++<"));
@@ -698,7 +777,10 @@ mod tests {
 
     #[test]
     fn spoilers_emoji_and_mentions_skip_code() {
-        let mut opts = RenderOptions::default();
+        let mut opts = RenderOptions {
+            output_style: OutputStyle::Utility,
+            ..RenderOptions::chat()
+        };
         opts.mentions.insert(
             "alice".to_string(),
             MentionTarget {
@@ -716,20 +798,121 @@ mod tests {
     }
 
     #[test]
-    fn embeds_attachments_and_draft_actions() {
+    fn embeds_and_local_images_with_titles() {
         let md = concat!(
-            "![Chart](/forums/attachments/42)\n\n",
+            "![Chart](/uploads/42.png \"Q4 Chart\")\n\n",
+            "![Bad traversal](/uploads/../secret.png)\n\n",
+            "![Bad proto](//evil.example/a.png)\n\n",
+            "![Bad slash](/uploads/foo\\bar.png)\n\n",
+            "![Wrong prefix](/other/42.png)\n\n",
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ\n\n",
             "https://x.com/example/status/1800000000000000001\n\n",
-            "[Approve & Send](action:approve_draft:7)"
+            "[Custom](action:do_thing:7)"
         );
-        let html = render_default(md);
-        assert!(html.contains("data-lightbox-src=\"/forums/attachments/42\""));
+        let util_opts = RenderOptions {
+            output_style: OutputStyle::Utility,
+            allow_local_images: true,
+            local_image_prefixes: vec!["/uploads/".to_string()],
+            ..RenderOptions::chat()
+        };
+        let html = render_markdown(md, &util_opts);
+        assert!(html.contains("<figure class=\"my-3\"><a href=\"/uploads/42.png\" data-lightbox-src=\"/uploads/42.png\" data-lightbox-alt=\"Chart\""));
+        assert!(html.contains("title=\"Q4 Chart\""));
+        assert!(!html.contains("secret.png"));
+        assert!(!html.contains("evil.example"));
+        assert!(!html.contains("foo\\bar.png"));
+        assert!(!html.contains("/other/42.png"));
         assert!(html.contains("data-youtube-id=\"dQw4w9WgXcQ\""));
         assert!(html.contains("data-x-embed=\"true\""));
-        assert!(html.contains("data-draft-action=\"approve\""));
-        assert!(html.contains("Approve &amp; Send"));
-        assert!(!html.contains("&amp;amp;"));
+        assert!(!html.contains("href=\"action:"));
+
+        let sem_opts = RenderOptions {
+            output_style: OutputStyle::Semantic,
+            allow_local_images: true,
+            local_image_prefixes: vec!["/uploads/".to_string()],
+            ..RenderOptions::default()
+        };
+        let sem_html = render_markdown(
+            "![Chart](/uploads/42.png \"Q4 Chart\")\n\n![Blocked](/other/pic.png)",
+            &sem_opts,
+        );
+        assert!(sem_html.contains(
+            "<img src=\"/uploads/42.png\" alt=\"Chart\" title=\"Q4 Chart\" loading=\"lazy\">"
+        ));
+        assert!(!sem_html.contains("<figure"));
+        assert!(!sem_html.contains("/other/pic.png"));
+
+        let ext_opts = RenderOptions {
+            allow_external_images: true,
+            ..RenderOptions::default()
+        };
+        let ext_html = render_markdown(
+            "![Logo](https://cdn.example.org/logo.png \"Logo Title\")",
+            &ext_opts,
+        );
+        assert!(ext_html.contains("<img src=\"https://cdn.example.org/logo.png\" alt=\"Logo\" title=\"Logo Title\" loading=\"lazy\">"));
+    }
+
+    #[test]
+    fn defaults_presets_and_inline_toggles() {
+        assert_eq!(OutputStyle::default(), OutputStyle::Semantic);
+        let def = RenderOptions::default();
+        assert_eq!(def.output_style, OutputStyle::Semantic);
+        assert!(!def.soft_breaks);
+        assert!(!def.auto_embeds);
+        assert!(def.autolink_urls);
+        assert!(def.syntax_highlight);
+        assert!(def.heading_ids);
+        assert!(!def.allow_external_images);
+        assert!(!def.allow_local_images);
+        assert!(!def.smart_punctuation);
+        assert!(def.frontmatter);
+        assert!(!def.math);
+        assert!(!def.definition_lists);
+        assert!(!def.sub_sup);
+        assert!(!def.wikilinks);
+        assert!(def.spoilers);
+        assert!(def.emoji_shortcodes);
+
+        let chat = RenderOptions::chat();
+        assert!(chat.soft_breaks);
+        assert!(chat.auto_embeds);
+        assert!(chat.spoilers);
+        assert!(chat.emoji_shortcodes);
+
+        let strict = RenderOptions::strict_gfm();
+        assert_eq!(strict.output_style, OutputStyle::Semantic);
+        assert!(!strict.soft_breaks);
+        assert!(!strict.auto_embeds);
+        assert!(!strict.autolink_urls);
+        assert!(!strict.syntax_highlight);
+        assert!(!strict.heading_ids);
+        assert!(!strict.frontmatter);
+        assert!(!strict.spoilers);
+        assert!(!strict.emoji_shortcodes);
+
+        let no_inline = render_markdown("||secret|| and :fire: and https://example.org", &strict);
+        assert!(no_inline.contains("||secret||"));
+        assert!(no_inline.contains(":fire:"));
+        assert!(!no_inline.contains("href=\"https://example.org\""));
+
+        let no_spoilers = RenderOptions {
+            spoilers: false,
+            emoji_shortcodes: true,
+            ..RenderOptions::default()
+        };
+        let html_ns = render_markdown("||secret|| :fire:", &no_spoilers);
+        assert!(html_ns.contains("||secret||"));
+        assert!(html_ns.contains("🔥"));
+
+        let no_emoji = RenderOptions {
+            spoilers: true,
+            emoji_shortcodes: false,
+            ..RenderOptions::default()
+        };
+        let html_ne = render_markdown("||secret|| :fire:", &no_emoji);
+        assert!(html_ne.contains("class=\"scribbly-spoiler\""));
+        assert!(html_ne.contains(":fire:"));
     }
 
     #[test]
@@ -745,7 +928,7 @@ mod tests {
 
     #[test]
     fn c_abi_all_entrypoints_and_size_guard() {
-        assert_eq!(scribbly_md_abi_version(), 4);
+        assert_eq!(scribbly_md_abi_version(), 5);
         let input = "# Title\n\n**Hello** :rocket:";
         unsafe {
             let res = scribbly_md_render(
@@ -838,6 +1021,23 @@ mod tests {
         assert!(!html.contains("code-block-container"));
     }
 
+    #[cfg(target_os = "linux")]
+    fn process_cpu_time_ms() -> Option<u64> {
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let after_comm = &stat[stat.rfind(')')? + 2..];
+        let mut fields = after_comm.split_whitespace();
+        // Fields 14 (utime) and 15 (stime) in /proc/self/stat are indices 11 and 12 after comm.
+        let utime: u64 = fields.nth(11)?.parse().ok()?;
+        let stime: u64 = fields.next()?.parse().ok()?;
+        // Linux USER_HZ is 100 ticks/sec (10 ms/tick).
+        Some((utime + stime) * 10)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn process_cpu_time_ms() -> Option<u64> {
+        None
+    }
+
     #[test]
     fn adversarial_linear_time_dos_immunity() {
         let mut payload = String::with_capacity(60_000);
@@ -857,13 +1057,17 @@ mod tests {
             wikilinks: true,
             ..Default::default()
         };
+        let cpu0 = process_cpu_time_ms();
         let t0 = std::time::Instant::now();
         let html = render_markdown(&payload, &opts);
-        let elapsed = t0.elapsed();
+        let elapsed_ms = match (cpu0, process_cpu_time_ms()) {
+            (Some(start), Some(end)) => end.saturating_sub(start),
+            _ => t0.elapsed().as_millis() as u64,
+        };
         assert!(!html.is_empty());
         assert!(
-            elapsed.as_millis() < 250,
-            "adversarial input took too long: {elapsed:?}"
+            elapsed_ms < 250,
+            "adversarial input took too long: {elapsed_ms}ms CPU/wall"
         );
     }
 
@@ -918,7 +1122,7 @@ mod tests {
             .any(|r| r.kind == "num" && &code[r.start..r.end] == "42"));
 
         let md = "# Fast\n\n$x^2$";
-        let flags = SCRIBBLY_FLAG_SEMANTIC | SCRIBBLY_FLAG_HEADING_IDS | SCRIBBLY_FLAG_MATH;
+        let flags = SCRIBBLY_FLAG_HEADING_IDS | SCRIBBLY_FLAG_MATH;
         unsafe {
             let res = scribbly_md_render_flags(md.as_ptr().cast::<c_char>(), md.len(), flags);
             assert_eq!(res.err, 0);
@@ -926,6 +1130,27 @@ mod tests {
                 std::str::from_utf8(slice::from_raw_parts(res.ptr.cast::<u8>(), res.len)).unwrap();
             assert!(out.contains("<h1 id=\"fast\">Fast</h1>"));
             assert!(out.contains("<span class=\"math math-inline\">x^2</span>"));
+            scribbly_md_free(res.ptr, res.len);
+        }
+
+        let util_md = "![Local](/pic.png \"Cap\")\n\n||hide|| :rocket:";
+        let util_flags = SCRIBBLY_FLAG_UTILITY
+            | SCRIBBLY_FLAG_ALLOW_LOCAL_IMAGES
+            | SCRIBBLY_FLAG_SPOILERS
+            | SCRIBBLY_FLAG_EMOJI_SHORTCODES;
+        unsafe {
+            let res = scribbly_md_render_flags(
+                util_md.as_ptr().cast::<c_char>(),
+                util_md.len(),
+                util_flags,
+            );
+            assert_eq!(res.err, 0);
+            let out =
+                std::str::from_utf8(slice::from_raw_parts(res.ptr.cast::<u8>(), res.len)).unwrap();
+            assert!(out.contains("data-lightbox-src=\"/pic.png\""));
+            assert!(out.contains("title=\"Cap\""));
+            assert!(out.contains("data-spoiler-toggle=\"true\""));
+            assert!(out.contains("🚀"));
             scribbly_md_free(res.ptr, res.len);
         }
     }

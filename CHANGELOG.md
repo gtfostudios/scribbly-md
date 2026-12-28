@@ -4,6 +4,28 @@ All notable changes to `scribbly-md` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-28
+### Breaking
+- **C-ABI v5 (`SCRIBBLY_MD_ABI_VERSION = 5`):** Flipped bit 0 from `SCRIBBLY_FLAG_SEMANTIC` to `SCRIBBLY_FLAG_UTILITY` so clean Semantic HTML5 is the default everywhere (`OutputStyle::default()` is `Semantic`). Added `SCRIBBLY_FLAG_ALLOW_LOCAL_IMAGES` (`1 << 13`), `SCRIBBLY_FLAG_SPOILERS` (`1 << 14`), and `SCRIBBLY_FLAG_EMOJI_SHORTCODES` (`1 << 15`).
+- **Clean Practical GFM + Docs defaults (`RenderOptions::default()`):** `output_style: Semantic`, `soft_breaks: false`, `auto_embeds: false`, `autolink_urls: true`, `syntax_highlight: true`, `heading_ids: true`, `frontmatter: true`, `spoilers: true`, `emoji_shortcodes: true`, `allow_local_images: false`, `allow_external_images: false`. Added `RenderOptions::chat()` and `RenderOptions::strict_gfm()` presets.
+- **Removed app-specific residue:** Deleted internal action-button link parsing/rendering, inline action SVGs, and hardcoded attachment path matching. Replaced with generic `allow_local_images` and `local_image_prefixes`.
+- **CLI flag defaults (`src/main.rs`):** Added `--embeds`, `--local-images`, `--no-spoilers`, and `--no-emoji` to match the new defaults (`--no-embeds` remains accepted).
+
+### Added
+- **Prefix-restricted local images (`is_safe_local_image_url`):** Allows root-relative `/...` image paths when `allow_local_images` is enabled (rejecting `//`, `..` path segments, backslashes, and ASCII control chars), optionally constrained by `local_image_prefixes`. Emits clean `<img loading="lazy">` in Semantic mode and `<figure>` lightbox markup in Utility mode.
+- **Spoilers & emoji shortcodes toggles:** Gated `||spoiler||` (`opts.spoilers`) and `:emoji:` (`opts.emoji_shortcodes`) including `memchr` fast-path skipping. Semantic mode emits `<span class="scribbly-spoiler" role="button" tabindex="0" aria-expanded="false">...</span>`; Utility mode keeps `.ui-spoiler` buttons.
+- **Reference Utility CSS (`css/scribbly-prose.css`):** Framework-free WCAG-AA light and dark custom properties plus styles for `.ui-prose-callout*`, `.ui-spoiler`, `.scribbly-spoiler`, `.code-block-container`, `.ui-youtube-embed`, and `.ui-x-embed`.
+- **Packaging metadata:** Added crates.io metadata and `exclude` rules to `Cargo.toml` (clean 33-entry package list) and Packagist metadata (`homepage`, `keywords`, `authors`, `support`) to `bindings/php/composer.json`.
+- **WASM flag constants (`bindings/wasm/scribbly-md.js`):** Exported `ABI_VERSION = 5` and frozen `FLAGS` bitmask constants alongside `loadScribblyMd`.
+
+### Fixed
+- **Preserved `<img title="...">` attributes:** Stored `title` on `ActiveImage` and emitted escaped `title="..."` across Semantic images, Utility external images, and Utility local-image figures. Official `spec.txt` audit `delta_img_title_omitted` dropped from `9` to `0` (`delta_safe_link_or_lazy_img_attrs=25`, `discrepancy=0`).
+- **PHP FFI JSON fallback & docblock (`bindings/php/src/Markdown.php`):** Fixed stale `SCRIBBLY_MD_ABI_VERSION` docblock to `5` and fall back to JSON `scribbly_md_render` whenever `mentions`, `image_host_allowlist`, or `local_image_prefixes` is non-empty. Expanded `bindings/php/tests/smoke.php` to 14 assertions.
+- **CPU-time DoS test (`adversarial_linear_time_dos_immunity`):** Measures Linux process CPU time via `/proc/self/stat` (fields 14+15) with a wall-time fallback on non-Linux hosts so concurrent load spikes do not flake debug test runs.
+
+### Docs
+- Synced `README.md`, `INSTALL.md`, `BENCHMARKS.md`, `SECURITY.md`, `TODO.md`, and `bindings/php/README.md` to `v0.5.0` (ABI v5, 36 passed + 1 ignored Rust tests, 14 PHP smoke assertions, exact `v0.5.0` spec audit breakdown, `901 KiB` CLI / `965 KiB` `.so`).
+
 ## [0.4.2] - 2026-12-28
 ### Fixed
 - **Angle-bracket email autolinks (`LinkType::Email` in `src/renderer.rs`):** Prepends `mailto:` before `is_safe_url()` and `push_escaped_href()` for `LinkType::Email` links (matching `pulldown-cmark`'s HTML renderer and skipping draft-action parsing), fixing `<user@example.org>` autolinks (CommonMark `spec.txt` examples `#612` and `#613`).

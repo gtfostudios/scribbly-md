@@ -23,44 +23,23 @@ use pulldown_cmark::{
 
 use crate::embeds::{extract_x_status, extract_youtube_id, push_x_embed, push_youtube_embed};
 use crate::escape::{
-    is_allowed_image_host, is_external_http_url, is_forum_attachment_url, is_safe_url,
+    is_allowed_image_host, is_external_http_url, is_safe_local_image_url, is_safe_url,
     push_escaped, push_escaped_href, push_escaped_text, strip_dangerous_unicode,
 };
 use crate::extract::slugify_heading;
 use crate::highlight::push_highlighted;
-use crate::inline::{push_inline_text, SPOILER_CLOSE_HTML};
+use crate::inline::{push_inline_text, spoiler_tags};
 use crate::{OutputStyle, RenderOptions};
 
 const SVG_COPY: &str = "<svg class=\"copy-icon w-3.5 h-3.5\" aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\"><rect x=\"9\" y=\"9\" width=\"13\" height=\"13\" rx=\"2\" ry=\"2\"/><path d=\"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1\"/></svg>";
 const SVG_CHECK_COPY: &str = "<svg class=\"check-icon w-3.5 h-3.5 text-accent hidden\" aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3\"><polyline points=\"20 6 9 17 4 12\"/></svg>";
-const SVG_ACTION_OK: &str = "<svg class=\"w-3.5 h-3.5 shrink-0 block\" aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polyline points=\"20 6 9 17 4 12\"></polyline></svg>";
-const SVG_ACTION_NO: &str = "<svg class=\"w-3.5 h-3.5 shrink-0 block\" aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"18\" y1=\"6\" x2=\"6\" y2=\"18\"></line><line x1=\"6\" y1=\"6\" x2=\"18\" y2=\"18\"></line></svg>";
-
-#[derive(Debug)]
-enum ActiveLink {
-    Normal {
-        open: bool,
-    },
-    DraftAction {
-        kind: DraftKind,
-        id: u64,
-        label: String,
-    },
-}
-
-#[derive(Debug, Clone, Copy)]
-enum DraftKind {
-    StatusApproved,
-    StatusRejected,
-    ApproveDraft,
-    RejectDraft,
-}
 
 #[derive(Debug)]
 struct ActiveImage {
     url: String,
     alt: String,
-    is_forum_attachment: bool,
+    title: String,
+    is_local_image: bool,
 }
 
 #[derive(Debug)]
@@ -382,7 +361,7 @@ struct RendererState<'a> {
     code_block_idx: usize,
     code_block: Option<CodeBlockState>,
     in_metadata: bool,
-    link_stack: Vec<ActiveLink>,
+    link_stack: Vec<bool>, // true = opened <a>, false = unsafe link suppressed
     active_image: Option<ActiveImage>,
     table_stack: Vec<TableState>,
     list_stack: Vec<ListKind>,
@@ -427,10 +406,14 @@ impl<'a> RendererState<'a> {
     /// Render a buffered inline event slice (such as a paragraph) with cross-event `||spoiler||` awareness.
     /// Pre-computes the last event containing `||` in one reverse pass so complexity stays strictly O(n).
     fn render_inline_slice(&mut self, slice: &[Event<'_>]) {
-        let last_spoiler_ev_idx = slice.iter().rposition(|ev| match ev {
-            Event::Text(t) => t.contains("||"),
-            _ => false,
-        });
+        let last_spoiler_ev_idx = if self.opts.spoilers {
+            slice.iter().rposition(|ev| match ev {
+                Event::Text(t) => t.contains("||"),
+                _ => false,
+            })
+        } else {
+            None
+        };
         for (i, ev) in slice.iter().enumerate() {
             let has_later_delim =
                 matches!(ev, Event::Text(_)) && last_spoiler_ev_idx.is_some_and(|last| last > i);
@@ -441,7 +424,7 @@ impl<'a> RendererState<'a> {
     #[inline]
     fn close_dangling_spoiler(&mut self) {
         if self.spoiler_open {
-            self.out.push_str(SPOILER_CLOSE_HTML);
+            self.out.push_str(spoiler_tags(self.opts.output_style).1);
             self.spoiler_open = false;
         }
     }
@@ -489,12 +472,16 @@ impl<'a> RendererState<'a> {
             }
         }
 
-        // Case 3: Standalone forum attachment image `![alt](/forums/attachments/123)`
-        if inner.len() >= 2 {
-            if let (Event::Start(Tag::Image { dest_url, .. }), Event::End(TagEnd::Image)) =
-                (&inner[0], &inner[inner.len() - 1])
+        // Case 3: Standalone local image figure in Utility mode (e.g. `![alt](/uploads/pic.png "title")`)
+        if self.opts.allow_local_images && !self.is_semantic() && inner.len() >= 2 {
+            if let (
+                Event::Start(Tag::Image {
+                    dest_url, title, ..
+                }),
+                Event::End(TagEnd::Image),
+            ) = (&inner[0], &inner[inner.len() - 1])
             {
-                if is_forum_attachment_url(dest_url)
+                if is_safe_local_image_url(dest_url, &self.opts.local_image_prefixes)
                     && inner[1..inner.len() - 1]
                         .iter()
                         .all(|e| matches!(e, Event::Text(_) | Event::Code(_)))
@@ -506,7 +493,7 @@ impl<'a> RendererState<'a> {
                             _ => {}
                         }
                     }
-                    self.push_forum_attachment_figure(dest_url.trim(), &alt);
+                    self.push_local_image_figure(dest_url.trim(), &alt, title);
                     return true;
                 }
             }
@@ -618,24 +605,6 @@ impl<'a> RendererState<'a> {
                 _ => {}
             }
             return;
-        }
-
-        // Inside a custom draft action link: collect label text until End(Link)
-        if let Some(ActiveLink::DraftAction { label, .. }) = self.link_stack.last_mut() {
-            match event {
-                Event::Text(t) | Event::Code(t) => {
-                    label.push_str(t);
-                    return;
-                }
-                Event::End(TagEnd::Link) => {
-                    if let Some(ActiveLink::DraftAction { kind, id, label }) = self.link_stack.pop()
-                    {
-                        self.emit_draft_action(kind, id, &label);
-                    }
-                    return;
-                }
-                _ => return,
-            }
         }
 
         match event {
@@ -847,16 +816,6 @@ impl<'a> RendererState<'a> {
                 ..
             } => {
                 let raw_url = dest_url.trim();
-                if *link_type != LinkType::Email {
-                    if let Some((kind, id)) = parse_draft_action(raw_url) {
-                        self.link_stack.push(ActiveLink::DraftAction {
-                            kind,
-                            id,
-                            label: String::new(),
-                        });
-                        return;
-                    }
-                }
 
                 // `pulldown-cmark` omits `mailto:` on `LinkType::Email` autolinks.
                 let mailto_buf;
@@ -890,18 +849,22 @@ impl<'a> RendererState<'a> {
                         self.out.push('"');
                     }
                     self.out.push('>');
-                    self.link_stack.push(ActiveLink::Normal { open: true });
+                    self.link_stack.push(true);
                 } else {
-                    self.link_stack.push(ActiveLink::Normal { open: false });
+                    self.link_stack.push(false);
                 }
             }
-            Tag::Image { dest_url, .. } => {
+            Tag::Image {
+                dest_url, title, ..
+            } => {
                 let raw_url = dest_url.trim().to_string();
-                let is_forum_attachment = is_forum_attachment_url(&raw_url);
+                let is_local_image = self.opts.allow_local_images
+                    && is_safe_local_image_url(&raw_url, &self.opts.local_image_prefixes);
                 self.active_image = Some(ActiveImage {
                     url: raw_url,
                     alt: String::new(),
-                    is_forum_attachment,
+                    title: title.to_string(),
+                    is_local_image,
                 });
             }
             Tag::Table(alignments) => {
@@ -1077,7 +1040,7 @@ impl<'a> RendererState<'a> {
             TagEnd::Strong => self.out.push_str("</strong>"),
             TagEnd::Strikethrough => self.out.push_str("</del>"),
             TagEnd::Link => {
-                if let Some(ActiveLink::Normal { open: true }) = self.link_stack.pop() {
+                if self.link_stack.pop() == Some(true) {
                     self.out.push_str("</a>");
                 }
             }
@@ -1205,32 +1168,57 @@ impl<'a> RendererState<'a> {
         self.out.push_str("</code></pre></div>\n");
     }
 
-    fn push_forum_attachment_figure(&mut self, src: &str, alt: &str) {
+    fn push_local_image_figure(&mut self, src: &str, alt: &str, title: &str) {
         let alt_text = if alt.trim().is_empty() {
-            "Forum attachment"
+            "Image"
         } else {
             alt.trim()
         };
         self.out.push_str("<figure class=\"my-3\"><a href=\"");
-        push_escaped(self.out, src);
+        push_escaped_href(self.out, src);
         self.out.push_str("\" data-lightbox-src=\"");
-        push_escaped(self.out, src);
+        push_escaped_href(self.out, src);
         self.out.push_str("\" data-lightbox-alt=\"");
         push_escaped(self.out, alt_text);
         self.out.push_str(
             "\" class=\"inline-block rounded-3xl overflow-hidden border border-border-subtle bg-surface-sunken\"><img src=\"",
         );
-        push_escaped(self.out, src);
+        push_escaped_href(self.out, src);
         self.out.push_str("\" alt=\"");
         push_escaped(self.out, alt_text);
+        self.out.push('"');
+        if !title.is_empty() {
+            self.out.push_str(" title=\"");
+            push_escaped(self.out, title);
+            self.out.push('"');
+        }
         self.out.push_str(
-            "\" loading=\"lazy\" class=\"max-h-96 w-auto object-contain block\" /></a></figure>\n",
+            " loading=\"lazy\" class=\"max-h-96 w-auto object-contain block\" /></a></figure>\n",
         );
     }
 
     fn emit_image(&mut self, img: &ActiveImage) {
-        if img.is_forum_attachment {
-            self.push_forum_attachment_figure(&img.url, &img.alt);
+        if img.is_local_image {
+            if self.is_semantic() {
+                let alt_text = if img.alt.trim().is_empty() {
+                    "Image"
+                } else {
+                    img.alt.trim()
+                };
+                self.out.push_str("<img src=\"");
+                push_escaped_href(self.out, &img.url);
+                self.out.push_str("\" alt=\"");
+                push_escaped(self.out, alt_text);
+                self.out.push('"');
+                if !img.title.is_empty() {
+                    self.out.push_str(" title=\"");
+                    push_escaped(self.out, &img.title);
+                    self.out.push('"');
+                }
+                self.out.push_str(" loading=\"lazy\">");
+            } else {
+                self.push_local_image_figure(&img.url, &img.alt, &img.title);
+            }
             return;
         }
         if self.opts.allow_external_images
@@ -1246,71 +1234,23 @@ impl<'a> RendererState<'a> {
             push_escaped_href(self.out, &img.url);
             self.out.push_str("\" alt=\"");
             push_escaped(self.out, alt_text);
+            self.out.push('"');
+            if !img.title.is_empty() {
+                self.out.push_str(" title=\"");
+                push_escaped(self.out, &img.title);
+                self.out.push('"');
+            }
             if self.is_semantic() {
-                self.out.push_str("\" loading=\"lazy\">");
+                self.out.push_str(" loading=\"lazy\">");
             } else {
                 self.out.push_str(
-                    "\" loading=\"lazy\" class=\"max-w-full max-h-96 rounded-xl border border-border-subtle my-2\" />",
+                    " loading=\"lazy\" class=\"max-w-full max-h-96 rounded-xl border border-border-subtle my-2\" />",
                 );
             }
             return;
         }
         if !img.alt.is_empty() {
             push_escaped(self.out, &img.alt);
-        }
-    }
-
-    fn emit_draft_action(&mut self, kind: DraftKind, id: u64, label: &str) {
-        match kind {
-            DraftKind::StatusApproved | DraftKind::StatusRejected => {
-                let is_ok = matches!(kind, DraftKind::StatusApproved);
-                let color = if is_ok {
-                    "text-status-success"
-                } else {
-                    "text-status-danger"
-                };
-                let svg = if is_ok { SVG_ACTION_OK } else { SVG_ACTION_NO };
-                self.out
-                    .push_str("<span class=\"inline-flex items-center gap-1.5 text-xs font-bold ");
-                self.out.push_str(color);
-                self.out
-                    .push_str(" py-0.5 leading-none font-sans my-0.5\">");
-                self.out.push_str(svg);
-                self.out
-                    .push_str("<span class=\"leading-none pt-[0.5px]\">");
-                push_escaped(self.out, label);
-                self.out.push_str("</span></span>");
-            }
-            DraftKind::ApproveDraft | DraftKind::RejectDraft => {
-                let is_approve = matches!(kind, DraftKind::ApproveDraft);
-                let act = if is_approve { "approve" } else { "reject" };
-                let color = if is_approve {
-                    "bg-status-success-bg text-status-success border border-status-success-border"
-                } else {
-                    "bg-status-danger-bg text-status-danger border border-status-danger-border"
-                };
-                let svg = if is_approve {
-                    SVG_ACTION_OK
-                } else {
-                    SVG_ACTION_NO
-                };
-                let mr = if is_approve { "mr-1 " } else { "" };
-
-                self.out.push_str("<span data-draft-container=\"true\" class=\"inline-block\"><button type=\"button\" data-draft-action=\"");
-                self.out.push_str(act);
-                self.out.push_str("\" data-draft-id=\"");
-                let _ = write!(self.out, "{id}");
-                self.out.push_str("\" class=\"inline-flex items-center justify-center gap-1 px-2 py-1 rounded-xl text-xs font-bold leading-none ");
-                self.out.push_str(color);
-                self.out.push_str(" transition duration-200 shadow-sm ");
-                self.out.push_str(mr);
-                self.out.push_str("cursor-pointer font-sans my-0.5\">");
-                self.out.push_str(svg);
-                self.out
-                    .push_str("<span class=\"leading-none pt-[0.5px]\">");
-                push_escaped(self.out, label);
-                self.out.push_str("</span></button></span>");
-            }
         }
     }
 }
@@ -1464,18 +1404,4 @@ fn escape_code_pipes_in_line(raw_line: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-fn parse_draft_action(url: &str) -> Option<(DraftKind, u64)> {
-    let rest = url.strip_prefix("action:")?;
-    let (kind_str, id_str) = rest.split_once(':')?;
-    let id: u64 = id_str.parse().ok()?;
-    let kind = match kind_str {
-        "status_approved" => DraftKind::StatusApproved,
-        "status_rejected" => DraftKind::StatusRejected,
-        "approve_draft" => DraftKind::ApproveDraft,
-        "reject_draft" => DraftKind::RejectDraft,
-        _ => return None,
-    };
-    Some((kind, id))
 }

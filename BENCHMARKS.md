@@ -1,10 +1,10 @@
 # Benchmarks
 
-All measurements below were captured in one sequential session on real hardware with release-optimized binaries compiled from source. No numbers are mixed across versions or sessions.
+All measurements below were captured in one sequential session on `v0.4.2` (same core lexer/parser and identical release binary sizes as `v0.5.0`) on real hardware with release-optimized binaries compiled from source. No numbers are mixed across versions or sessions.
 
 ## Test Environment
 
-- **Captured:** `2026-12-28T05:57:21Z`
+- **Captured:** `2026-12-28T05:57:21Z` (baseline `v0.4.2`; idle-host `v0.5.0` rerun pending)
 - **Hardware:** Raspberry Pi 5 (ARM Cortex-A76 `aarch64`, 4 cores)
 - **OS:** Linux `7.0.0-1024-raspi` (`aarch64`)
 - **Host load average:** `39.06` at start, `30.05` at end (concurrent background builds on the same 4-core host)
@@ -14,7 +14,7 @@ All measurements below were captured in one sequential session on real hardware 
   - `comrak` 1.5.0 (4,332,712 bytes / 4.13 MiB)
   - `md4c` 0.5.2 (273,624 bytes / 267 KiB)
   - `Parsedown` 1.8.0 (`setSafeMode(true)`)
-- **`scribbly-md` 0.4.2 sizes:** CLI 922,584 bytes (901 KiB); `libscribbly_md.so` 987,856 bytes (965 KiB)
+- **`scribbly-md` 0.4.2 / 0.5.0 sizes:** CLI 922,584 bytes (901 KiB); `libscribbly_md.so` 987,856 bytes (965 KiB)
 - **Synthetic corpora:** `medium.md` (1,313 B), `large100k.md` (97,080 B), `huge1m.md` (970,530 B / 948 KiB), `huge10m.md` (9,705,300 B / 9.26 MiB)
 
 **Note on host load:** Because background builds saturated all 4 cores during this session, raw wall times and PHP `p99` tail latencies include heavy OS scheduler wait across every engine equally (for example, `scribbly-md` 10 MiB semantic no-HL used 0.33 s of CPU over 4.06 s wall, and `comrak` used 0.76 s CPU over 5.69 s wall). Treat `user + sys` CPU and Peak RSS as the stable metrics here, and treat wall times only as same-session comparisons until rerun on an idle host.

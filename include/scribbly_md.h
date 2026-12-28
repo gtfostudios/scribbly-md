@@ -14,7 +14,9 @@ typedef struct {
     uint32_t err;
 } ScribblyMdResult;
 
-#define SCRIBBLY_FLAG_SEMANTIC              (1u << 0)
+#define SCRIBBLY_MD_ABI_VERSION 5u
+
+#define SCRIBBLY_FLAG_UTILITY               (1u << 0)
 #define SCRIBBLY_FLAG_SOFT_BREAKS           (1u << 1)
 #define SCRIBBLY_FLAG_AUTO_EMBEDS           (1u << 2)
 #define SCRIBBLY_FLAG_AUTOLINK_URLS         (1u << 3)
@@ -27,6 +29,9 @@ typedef struct {
 #define SCRIBBLY_FLAG_DEFINITION_LISTS      (1u << 10)
 #define SCRIBBLY_FLAG_SUB_SUP               (1u << 11)
 #define SCRIBBLY_FLAG_WIKILINKS             (1u << 12)
+#define SCRIBBLY_FLAG_ALLOW_LOCAL_IMAGES    (1u << 13)
+#define SCRIBBLY_FLAG_SPOILERS              (1u << 14)
+#define SCRIBBLY_FLAG_EMOJI_SHORTCODES      (1u << 15)
 
 uint32_t scribbly_md_abi_version(void);
 ScribblyMdResult scribbly_md_render(const char *input, size_t input_len, const char *opts_json, size_t opts_len);

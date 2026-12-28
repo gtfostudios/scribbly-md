@@ -196,11 +196,26 @@ pub fn is_allowed_image_host(url: &str, allowlist: &[String]) -> bool {
     })
 }
 
-/// Check if URL matches a safe private relative forum attachment path: `/forums/attachments/<digits>`.
+/// Check if URL is a safe root-relative local image path (`/path/...`).
+/// Rejects protocol-relative `//`, `..` path segments, backslashes, and ASCII control chars.
+/// When `prefixes` is non-empty, requires the trimmed URL to start with one of the prefixes.
 #[inline]
-pub fn is_forum_attachment_url(url: &str) -> bool {
-    let Some(rest) = url.trim().strip_prefix("/forums/attachments/") else {
+pub fn is_safe_local_image_url(url: &str, prefixes: &[String]) -> bool {
+    let trimmed = url.trim();
+    if !trimmed.starts_with('/') || trimmed.starts_with("//") {
         return false;
-    };
-    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+    }
+    if trimmed.bytes().any(|b| b == b'\\' || b < 0x20 || b == 0x7f) {
+        return false;
+    }
+    let path_part = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    if path_part.split('/').any(|seg| seg == "..") {
+        return false;
+    }
+    if !prefixes.is_empty() {
+        return prefixes
+            .iter()
+            .any(|p| !p.is_empty() && trimmed.starts_with(p.as_str()));
+    }
+    true
 }

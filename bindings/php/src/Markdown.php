@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Scribbly\Md;
 
 /**
- * Standalone PHP 8.2+ FFI bindings for `libscribbly_md` (`SCRIBBLY_MD_ABI_VERSION = 2`).
+ * Standalone PHP 8.2+ FFI bindings for `libscribbly_md` (`SCRIBBLY_MD_ABI_VERSION = 5`).
  *
  * Resolution order:
  * 1. Preloaded PHP-FPM scope `FFI::scope('scribbly_md')` via `ffi.preload`.
@@ -15,9 +15,9 @@ namespace Scribbly\Md;
  */
 final class Markdown
 {
-    public const int ABI_VERSION = 4;
+    public const int ABI_VERSION = 5;
 
-    public const int FLAG_SEMANTIC              = 1 << 0;
+    public const int FLAG_UTILITY               = 1 << 0;
     public const int FLAG_SOFT_BREAKS           = 1 << 1;
     public const int FLAG_AUTO_EMBEDS           = 1 << 2;
     public const int FLAG_AUTOLINK_URLS         = 1 << 3;
@@ -30,13 +30,17 @@ final class Markdown
     public const int FLAG_DEFINITION_LISTS      = 1 << 10;
     public const int FLAG_SUB_SUP               = 1 << 11;
     public const int FLAG_WIKILINKS             = 1 << 12;
+    public const int FLAG_ALLOW_LOCAL_IMAGES    = 1 << 13;
+    public const int FLAG_SPOILERS              = 1 << 14;
+    public const int FLAG_EMOJI_SHORTCODES      = 1 << 15;
 
-    private const int DEFAULT_FLAGS = self::FLAG_SOFT_BREAKS
-        | self::FLAG_AUTO_EMBEDS
-        | self::FLAG_AUTOLINK_URLS
+    // Practical GFM + Docs defaults: semantic HTML5, no soft breaks, no auto embeds.
+    private const int DEFAULT_FLAGS = self::FLAG_AUTOLINK_URLS
         | self::FLAG_SYNTAX_HIGHLIGHT
         | self::FLAG_HEADING_IDS
-        | self::FLAG_FRONTMATTER;
+        | self::FLAG_FRONTMATTER
+        | self::FLAG_SPOILERS
+        | self::FLAG_EMOJI_SHORTCODES;
 
     private const string CDEF = <<<'CDEF'
 typedef struct {
@@ -97,13 +101,24 @@ CDEF;
      * Render CommonMark + GFM + extensions to safe HTML.
      *
      * @param array{
+     *   output_style?: 'semantic'|'utility',
      *   soft_breaks?: bool,
      *   auto_embeds?: bool,
      *   autolink_urls?: bool,
      *   syntax_highlight?: bool,
      *   heading_ids?: bool,
      *   allow_external_images?: bool,
+     *   allow_local_images?: bool,
      *   smart_punctuation?: bool,
+     *   frontmatter?: bool,
+     *   math?: bool,
+     *   definition_lists?: bool,
+     *   sub_sup?: bool,
+     *   wikilinks?: bool,
+     *   spoilers?: bool,
+     *   emoji_shortcodes?: bool,
+     *   local_image_prefixes?: list<string>,
+     *   image_host_allowlist?: list<string>,
      *   mentions?: array<string, array{username: string, href: string}>
      * } $options
      */
@@ -116,8 +131,11 @@ CDEF;
         if ($ffi === null) {
             return null;
         }
-        // Zero-JSON bitmask fast path whenever no `mentions` map is supplied
-        if (!isset($options['mentions']) || $options['mentions'] === []) {
+        // Zero-JSON bitmask fast path whenever no string-list or map options are supplied
+        $needsJson = (isset($options['mentions']) && $options['mentions'] !== [])
+            || (isset($options['image_host_allowlist']) && $options['image_host_allowlist'] !== [])
+            || (isset($options['local_image_prefixes']) && $options['local_image_prefixes'] !== []);
+        if (!$needsJson) {
             $flags = self::packFlags($options);
             return self::consume($ffi, $ffi->scribbly_md_render_flags($markdown, strlen($markdown), $flags));
         }
@@ -162,8 +180,8 @@ CDEF;
             return self::DEFAULT_FLAGS;
         }
         $flags = self::DEFAULT_FLAGS;
-        if (($options['output_style'] ?? 'utility') === 'semantic') {
-            $flags |= self::FLAG_SEMANTIC;
+        if (($options['output_style'] ?? 'semantic') === 'utility') {
+            $flags |= self::FLAG_UTILITY;
         }
         $map = [
             'soft_breaks' => self::FLAG_SOFT_BREAKS,
@@ -178,6 +196,9 @@ CDEF;
             'definition_lists' => self::FLAG_DEFINITION_LISTS,
             'sub_sup' => self::FLAG_SUB_SUP,
             'wikilinks' => self::FLAG_WIKILINKS,
+            'allow_local_images' => self::FLAG_ALLOW_LOCAL_IMAGES,
+            'spoilers' => self::FLAG_SPOILERS,
+            'emoji_shortcodes' => self::FLAG_EMOJI_SHORTCODES,
         ];
         foreach ($map as $key => $bit) {
             if (array_key_exists($key, $options)) {

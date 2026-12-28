@@ -1,13 +1,34 @@
 /**
- * Zero-dependency WebAssembly loader for `scribbly_md.wasm` (`wasm32-unknown-unknown`).
+ * Zero-dependency WebAssembly loader for `scribbly_md.wasm` (`wasm32-unknown-unknown`, ABI v5).
  * Reuses a persistent Wasm linear-memory input buffer across calls to avoid per-keystroke
  * alloc/dealloc churn in live Markdown editors.
  *
  * Usage:
- *   import { loadScribblyMd } from './scribbly-md.js';
+ *   import { loadScribblyMd, FLAGS } from './scribbly-md.js';
  *   const md = await loadScribblyMd('/assets/scribbly_md.wasm');
- *   const html = md.render('# Hello **WASM**', { output_style: 'semantic' });
+ *   const html = md.render('# Hello **WASM**');
  */
+export const ABI_VERSION = 5;
+
+export const FLAGS = Object.freeze({
+  UTILITY: 1 << 0,
+  SOFT_BREAKS: 1 << 1,
+  AUTO_EMBEDS: 1 << 2,
+  AUTOLINK_URLS: 1 << 3,
+  SYNTAX_HIGHLIGHT: 1 << 4,
+  HEADING_IDS: 1 << 5,
+  ALLOW_EXTERNAL_IMAGES: 1 << 6,
+  SMART_PUNCTUATION: 1 << 7,
+  FRONTMATTER: 1 << 8,
+  MATH: 1 << 9,
+  DEFINITION_LISTS: 1 << 10,
+  SUB_SUP: 1 << 11,
+  WIKILINKS: 1 << 12,
+  ALLOW_LOCAL_IMAGES: 1 << 13,
+  SPOILERS: 1 << 14,
+  EMOJI_SHORTCODES: 1 << 15,
+});
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8');
 

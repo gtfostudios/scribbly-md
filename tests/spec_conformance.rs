@@ -11,26 +11,13 @@ use scribbly_md::{
 use std::collections::BTreeMap;
 
 fn semantic_opts() -> RenderOptions {
-    RenderOptions {
-        output_style: OutputStyle::Semantic,
-        soft_breaks: false,
-        heading_ids: false,
-        syntax_highlight: false,
-        ..Default::default()
-    }
+    RenderOptions::strict_gfm()
 }
 
 fn spec_audit_opts() -> RenderOptions {
     RenderOptions {
-        output_style: OutputStyle::Semantic,
-        soft_breaks: false,
-        heading_ids: false,
-        syntax_highlight: false,
-        auto_embeds: false,
-        autolink_urls: false,
-        frontmatter: false,
         allow_external_images: true,
-        ..Default::default()
+        ..RenderOptions::strict_gfm()
     }
 }
 

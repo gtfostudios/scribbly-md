@@ -4,7 +4,7 @@ A fast, memory-safe CommonMark and GitHub Flavored Markdown engine written in Ru
 
 Named after the Australian scribbly gum (*Eucalyptus haemastoma*), whose smooth white bark is etched with natural "handwriting" trails.
 
-**Current status:** Pre-1.0 (`v0.4.2`) | **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+**Current status:** Pre-1.0 (`v0.5.0`) | **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
 [Install](INSTALL.md) | [Benchmarks](BENCHMARKS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md)
 
@@ -25,7 +25,7 @@ We built `scribbly-md` to give Rust, PHP, C, shell, and browser projects one tin
 
 ## Head-to-Head Numbers
 
-Measured in one sequential session on a Raspberry Pi 5 (ARM Cortex-A76 `aarch64`, 4 cores, Linux 7.0.0-1024-raspi, PHP 8.5.4 NTS, `rustc 1.101.0`, `comrak` 1.5.0, `md4c` 0.5.2, `Parsedown` 1.8.0 safe mode). Host load average during this session was 39.06 at start to 30.05 at end due to concurrent background builds, so wall times and PHP `p99` values include OS scheduler wait; `user + sys` CPU and Peak RSS stay stable, and every row ran in the same session.
+Measured in one sequential session on `v0.4.2` (same core parser, `901 KiB` CLI and `965 KiB` `.so` as `v0.5.0`) on a Raspberry Pi 5 (ARM Cortex-A76 `aarch64`, 4 cores, Linux 7.0.0-1024-raspi, PHP 8.5.4 NTS, `rustc 1.101.0`, `comrak` 1.5.0, `md4c` 0.5.2, `Parsedown` 1.8.0 safe mode). Host load average during this session was 39.06 at start to 30.05 at end due to concurrent background builds, so wall times and PHP `p99` values include OS scheduler wait; `user + sys` CPU and Peak RSS stay stable, and every row ran in the same session.
 
 ### 10 MiB Stress Document (9.26 MiB, Native CLI: Median of 5)
 
@@ -52,7 +52,7 @@ Measured in one sequential session on a Raspberry Pi 5 (ARM Cortex-A76 `aarch64`
 | Medium (1,313 B, 500 iters) | **34.63 us** | **41.72 us** | 637.34 us | **15.3x to 18.4x faster** |
 | Large (97,080 B, 40 iters) | **21.71 ms** | **20.51 ms** | 371.39 ms | **17.1x to 18.1x faster** |
 
-*(Honest trade-off: pure C `md4c` still uses roughly 1.8x less CPU and 1.7x less Peak RSS on raw unhighlighted 10 MiB HTML because it emits via raw C callbacks without Rust `String` buffering, syntax highlighting, heading slugging, or extension scanning. Also, these v0.4.2 numbers were recorded under heavy background load, so wall-clock throughput needs a clean idle-host rerun. If you only need raw CommonMark/GFM HTML in C with zero extensions, `md4c` is hard to beat. If you want memory-safe Rust, built-in zero-JS syntax highlighting, PHP FFI/WASM, frontmatter, TOC, OCR normalization, and RAG chunking in one 901 KiB binary, `scribbly-md` beats full-AST Rust engines on both CPU and RAM.)*
+*(Honest trade-off: pure C `md4c` still uses roughly 1.8x less CPU and 1.7x less Peak RSS on raw unhighlighted 10 MiB HTML because it emits via raw C callbacks without Rust `String` buffering, syntax highlighting, heading slugging, or extension scanning. Also, these baseline `v0.4.2` numbers were recorded under heavy background load, so wall-clock throughput needs a clean idle-host `v0.5.0` rerun. If you only need raw CommonMark/GFM HTML in C with zero extensions, `md4c` is hard to beat. If you want memory-safe Rust, built-in zero-JS syntax highlighting, PHP FFI/WASM, frontmatter, TOC, OCR normalization, and RAG chunking in one 901 KiB binary, `scribbly-md` beats full-AST Rust engines on both CPU and RAM.)*
 
 See [BENCHMARKS.md](BENCHMARKS.md) for full methodology, per-tier tables, `p99` tails, and reproduction steps.
 
@@ -102,13 +102,9 @@ use scribbly_md::{
     normalize_markdown, render_markdown, OutputStyle, RenderOptions,
 };
 
-let opts = RenderOptions {
-    output_style: OutputStyle::Semantic,
-    soft_breaks: false,
-    math: true,
-    wikilinks: true,
-    ..Default::default()
-};
+let opts = RenderOptions::default(); // Semantic HTML5, autolinks, highlighting, heading IDs, frontmatter, spoilers, emoji
+let chat = RenderOptions::chat();    // Enables soft_breaks + auto_embeds for chat UIs
+let gfm  = RenderOptions::strict_gfm();
 let fm    = extract_frontmatter(doc);
 let html  = render_markdown(doc, &opts);
 let plain = extract_plain_text(doc);
@@ -128,7 +124,8 @@ SCRIBBLY_MD_LIB=./target/release/libscribbly_md.so php bindings/php/tests/smoke.
 use Scribbly\Md\Markdown;
 
 $fm     = Markdown::frontmatter($doc);
-$html   = Markdown::render($doc, ['output_style' => 'semantic', 'math' => true, 'soft_breaks' => false]);
+$html   = Markdown::render($doc); // Semantic HTML5 default
+$util   = Markdown::render($doc, ['output_style' => 'utility', 'allow_local_images' => true, 'local_image_prefixes' => ['/uploads/']]);
 $plain  = Markdown::plainText($doc);
 $toc    = Markdown::toc($doc);
 $clean  = Markdown::normalize($ocrOutput);
@@ -138,10 +135,11 @@ $chunks = Markdown::chunks($doc, 1200);
 ### Browser WebAssembly (`bindings/wasm/scribbly-md.js`)
 
 ```js
-import { loadScribblyMd } from './bindings/wasm/scribbly-md.js';
+import { loadScribblyMd, FLAGS } from './bindings/wasm/scribbly-md.js';
 
 const md = await loadScribblyMd('/assets/scribbly_md.wasm');
-const html = md.render('# Hello **WASM**', { output_style: 'semantic' });
+const html = md.render('# Hello **WASM**');
+const util = md.renderFlags('# Styled', FLAGS.UTILITY | FLAGS.SYNTAX_HIGHLIGHT);
 const ranges = md.highlightRanges('rust', 'pub fn add() -> u32 { 42 }');
 ```
 
@@ -152,12 +150,12 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 ## Core Features
 
 - **CommonMark + GFM:** Tables (with or without outer pipes, escaped pipes, inline code with pipes), task lists, strikethrough, footnotes, nested lists, nested blockquotes, `#anchor` links, angle-bracket `mailto:` email autolinks, and backslash escapes.
-- **Two Output Styles:** `"semantic"` (clean, framework-free HTML5) and `"utility"` (styled utility-class markup with copyable code-block headers).
+- **Two Output Styles & Presets:** Defaults to clean framework-free `"semantic"` HTML5 (`RenderOptions::default()`), with opt-in `"utility"` markup (styled with [`css/scribbly-prose.css`](css/scribbly-prose.css)), plus `RenderOptions::chat()` and `RenderOptions::strict_gfm()` presets.
 - **Frontmatter (`YAML` & `TOML`):** Recognizes leading `---` and `+++` blocks, omits them from rendered HTML/plain text/TOC, and exposes them via `extract_frontmatter()`.
-- **Optional Modern Extensions:** LaTeX math passthrough (`$...$` and `$$...$$`), definition lists (`<dl>`/`<dt>`/`<dd>`), subscript/superscript (`~sub~`, `^sup^`), wikilinks (`[[Page]]`, `[[Page|Label]]`), GFM alert callouts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`), cross-event spoilers (`||**bold** secret||`), bare-URL autolinking, emoji shortcodes, pre-resolved `@mentions`, standalone YouTube/X auto-embeds, and Mermaid `<pre class="mermaid">` passthrough.
+- **Optional Modern Extensions:** LaTeX math passthrough (`$...$` and `$$...$$`), definition lists (`<dl>`/`<dt>`/`<dd>`), subscript/superscript (`~sub~`, `^sup^`), wikilinks (`[[Page]]`, `[[Page|Label]]`), GFM alert callouts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`), toggleable cross-event spoilers (`||**bold** secret||`, `.scribbly-spoiler` in Semantic mode or `.ui-spoiler` button in Utility mode), toggleable emoji shortcodes, bare-URL autolinking, pre-resolved `@mentions`, standalone YouTube/X auto-embeds, preserved `<img title="...">` attributes, and Mermaid `<pre class="mermaid">` passthrough.
 - **Zero-JS Syntax Highlighting & CSS Custom Highlight API:** Byte-level lexer for 11 language families (`php`, `rust`, `js`/`ts`, `json`, `sql`, `bash`, `python`, `c`/`c++`/`c#`/`go`/`java`/`kotlin`, `html`/`xml`, `css`, `yaml`/`toml`) built around a direct `HighlightSink` with a 64 KiB cap per block, a reference light/dark stylesheet at [`css/scribbly-hl.css`](css/scribbly-hl.css), and `highlight_ranges()` (Rust, C-ABI, PHP FFI, and WASM `highlightRanges()`) with zero intermediate HTML allocation.
 - **Document, OCR & RAG Utilities:** `extract_plain_text`, `extract_toc`, `extract_frontmatter`, `normalize_markdown` (repairs BOMs, CRLF, PDF ligatures `fi`/`fl`/`ff`/`ffi`/`ffl`, NBSP/zero-width chars, Unicode Tag/Bidi smuggling, OCR soft-hyphen line wraps, ragged tables, missing heading spaces, and unclosed fences), and `chunk_markdown` (heading-aware RAG chunker with breadcrumb prepending, table-header-repeating row splits, deterministic `content_hash`, and accurate UTF-8 `start_byte`/`end_byte` spans per sub-split chunk and split table body rows).
-- **Hardened C-ABI & WASM:** 10-symbol C ABI (`include/scribbly_md.h`, ABI v4) with a zero-JSON `scribbly_md_render_flags` bitmask fast path, `std::panic::catch_unwind` on every boundary, strict O(n) DoS immunity, a 2 MiB input limit, CommonMark `HREF_SAFE` percent-encoding across links, autolinks, and wikilinks, optional `image_host_allowlist` zero-click exfiltration defense, and mandatory raw-HTML escaping.
+- **Hardened C-ABI & WASM:** 10-symbol C ABI (`include/scribbly_md.h`, ABI v5) with a zero-JSON `scribbly_md_render_flags` bitmask fast path (16 flags including `SCRIBBLY_FLAG_UTILITY`, `ALLOW_LOCAL_IMAGES`, `SPOILERS`, `EMOJI_SHORTCODES`), `std::panic::catch_unwind` on every boundary, strict O(n) DoS immunity, a 2 MiB input limit, CommonMark `HREF_SAFE` percent-encoding across links, autolinks, and wikilinks, prefix-restricted `allow_local_images` (`local_image_prefixes`), optional `image_host_allowlist` zero-click exfiltration defense, and mandatory raw-HTML escaping.
 
 ---
 
@@ -165,16 +163,16 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 
 | Suite | Command | Coverage |
 | :--- | :--- | :--- |
-| Rust unit + spec + C-ABI tests | `cargo test` | 35 passed, 0 failed, 1 ignored (25 lib tests + 10 clean-room `spec_conformance` tests + 1 `#[ignore]` official `spec.txt`/`extensions.txt` audit) |
+| Rust unit + spec + C-ABI tests | `cargo test` | 36 passed, 0 failed, 1 ignored (26 lib tests + 10 clean-room `spec_conformance` tests + 1 `#[ignore]` official `spec.txt`/`extensions.txt` audit) |
 | Strict Clippy & format | `cargo fmt --check && cargo clippy --all-targets -- -D warnings` | Zero compiler or lint warnings |
-| PHP FFI smoke test | `SCRIBBLY_MD_LIB=./target/release/libscribbly_md.so php bindings/php/tests/smoke.php` | 10 live assertions across all PHP FFI methods (ABI v4) |
+| PHP FFI smoke test | `SCRIBBLY_MD_LIB=./target/release/libscribbly_md.so php bindings/php/tests/smoke.php` | 14 live assertions across all PHP FFI methods (ABI v5) |
 | GitHub Actions CI | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Runs `fmt`, `clippy`, `test`, `build --release`, `wasm32-unknown-unknown` check, and PHP 8.3/8.4 FFI smoke test |
 
 ### Official CommonMark 0.31.2 + GFM 0.29 Spec Audit (`#[ignore]`)
 
-Because the upstream `cmark-gfm` spec fixtures are CC-BY-SA and this repository is dual MIT/Apache-2.0, the fixtures are not committed. Running `official_spec_txt_audit` locally with `OutputStyle::Semantic` (`soft_breaks: false`, `heading_ids: false`, `syntax_highlight: false`, `auto_embeds: false`, `autolink_urls: false`, `frontmatter: false`, `allow_external_images: true`) reports zero genuine discrepancies:
+Because the upstream `cmark-gfm` spec fixtures are CC-BY-SA and this repository is dual MIT/Apache-2.0, the fixtures are not committed. Running `official_spec_txt_audit` locally with `RenderOptions::strict_gfm()` plus `allow_external_images: true` reports zero genuine discrepancies and zero omitted `<img>` `title` attributes:
 
-- **`spec.txt` (672 examples):** 360 exact matches, 72 raw HTML escaped (including GFM `tagfilter`), 71 trailing newline stripped in `<pre><code>`, 37 inter-tag whitespace differences, 32 HTML5 void/checkbox differences, 30 URL scheme/empty/relative paths blocked, 21 quote entity style differences, 16 safe link/lazy image/task-list attributes, 11 GFM autolinks disabled, 9 `<img>` `title` attributes omitted (known gap in `emit_image()`), 9 nested `<strong>` differences (`pulldown-cmark` CommonMark vs `cmark-gfm` Rule 13), 3 code-fence language strings sanitized, 1 empty `alt="Image"` fallback, and **0 discrepancies**.
+- **`spec.txt` (672 examples):** 360 exact matches, 72 raw HTML escaped (including GFM `tagfilter`), 71 trailing newline stripped in `<pre><code>`, 37 inter-tag whitespace differences, 32 HTML5 void/checkbox differences, 30 URL scheme/empty/relative paths blocked, 25 safe link/lazy image/title/task-list attributes (`delta_img_title_omitted=0`, down from 9 in `v0.4.2`), 21 quote entity style differences, 11 GFM autolinks disabled, 9 nested `<strong>` differences (`pulldown-cmark` CommonMark vs `cmark-gfm` Rule 13), 3 code-fence language strings sanitized, 1 empty `alt="Image"` fallback, and **0 discrepancies**.
 - **`extensions.txt` (30 examples):** 4 exact matches, 16 inter-tag whitespace differences, 3 footnote markup style differences, 2 raw HTML escaped, 2 URL/autolink blocked inside `<del>`/`<table>`, 1 GFM autolink disabled, 1 safe link/lazy image attribute, 1 `cmark-ignore` marker, and **0 discrepancies**.
 
 ```bash
@@ -187,6 +185,6 @@ cargo test --test spec_conformance official_spec_txt_audit -- --ignored --nocapt
 
 ## Help Us Test & License
 
-`scribbly-md` is pre-1.0 (`v0.4.2`). If you hit a CommonMark edge case, a syntax-highlighting quirk, or an FFI issue on your platform, please open an issue with the minimal Markdown input and your OS/PHP/Rust versions.
+`scribbly-md` is pre-1.0 (`v0.5.0`). If you hit a CommonMark edge case, a syntax-highlighting quirk, or an FFI issue on your platform, please open an issue with the minimal Markdown input and your OS/PHP/Rust versions.
 
 For security reports, see [SECURITY.md](SECURITY.md). Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

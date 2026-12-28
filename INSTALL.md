@@ -12,8 +12,8 @@ cargo build --release
 
 This produces:
 
-- CLI binary: `target/release/scribbly-md` (~837 KB)
-- Shared library: `target/release/libscribbly_md.so` (Linux, ~901 KB), `.dylib` (macOS), or `scribbly_md.dll` (Windows)
+- CLI binary: `target/release/scribbly-md` (901 KiB / 922,584 bytes)
+- Shared library: `target/release/libscribbly_md.so` (Linux, 965 KiB / 987,856 bytes), `.dylib` (macOS), or `scribbly_md.dll` (Windows)
 
 Install system-wide on Linux:
 
@@ -30,7 +30,7 @@ Add `scribbly-md` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-scribbly-md = { git = "https://github.com/gtfostudios/scribbly-md", tag = "v0.4.0" }
+scribbly-md = { git = "https://github.com/gtfostudios/scribbly-md", tag = "v0.5.0" }
 ```
 
 ## 3. PHP 8.2+ FFI Integration (`bindings/php/`)
@@ -55,9 +55,9 @@ Keep `ffi.enable = preload` in `php.ini` so arbitrary runtime `FFI::cdef()` stay
    `/usr/local/lib/libscribbly_md.so mr,`
 4. Reload `php-fpm`. `Scribbly\Md\Markdown` will automatically use `FFI::scope('scribbly_md')`.
 
-## 4. Syntax Highlighting CSS (`css/scribbly-hl.css`)
+## 4. Reference CSS (`css/scribbly-hl.css` & `css/scribbly-prose.css`)
 
-Include [`css/scribbly-hl.css`](css/scribbly-hl.css) in your page stylesheet (or define your own `--scribbly-hl-*` CSS custom properties) to style `.scribbly-hl-kw`, `.scribbly-hl-str`, `.scribbly-hl-com`, `.scribbly-hl-num`, `.scribbly-hl-fn`, `.scribbly-hl-type`, and `.scribbly-hl-attr` with zero client JavaScript.
+Include [`css/scribbly-hl.css`](css/scribbly-hl.css) to style syntax-highlighting tokens (`.scribbly-hl-kw`, `.scribbly-hl-str`, `.scribbly-hl-com`, `.scribbly-hl-num`, `.scribbly-hl-fn`, `.scribbly-hl-type`, and `.scribbly-hl-attr`) with zero client JavaScript. If you opt into `output_style: 'utility'` (or want default light/dark styling for `.scribbly-spoiler`), also include [`css/scribbly-prose.css`](css/scribbly-prose.css), which defines WCAG-AA custom properties (`--color-surface-*`, `--color-border-*`, `--color-text-*`, `--color-accent*`) and styles for `.ui-prose-callout*`, `.ui-spoiler`, `.scribbly-spoiler`, `.code-block-container`, `.ui-youtube-embed`, and `.ui-x-embed`.
 
 ## 5. WebAssembly (`wasm32-unknown-unknown` + SIMD128)
 
@@ -71,4 +71,4 @@ RUSTFLAGS="-C target-feature=+simd128" cargo build --release --lib --target wasm
 
 ## 6. Rollback
 
-Because the C ABI is versioned (`scribbly_md_abi_version() == 4`) and has no PHP-version-specific headers, rolling back is replacing `/usr/local/lib/libscribbly_md.so` with the previous artifact and reloading `php-fpm`.
+Because the C ABI is versioned (`scribbly_md_abi_version() == 5`) and has no PHP-version-specific headers, rolling back is replacing `/usr/local/lib/libscribbly_md.so` with the previous artifact and reloading `php-fpm`. (Note: `v0.5.0` bumped the ABI from `4` to `5` and switched bit 0 from `SEMANTIC` to `UTILITY`, so keep the PHP wrapper and `.so` matched on the same release.)

@@ -68,9 +68,10 @@ pub struct MarkdownChunk {
     pub char_len: usize,
     /// Deterministic 64-bit FNV-1a hex digest of `markdown` for incremental RAG re-indexing.
     pub content_hash: String,
-    /// UTF-8 byte start offset of the governing section in the trimmed source input.
+    /// UTF-8 byte start offset in the trimmed source input (section span for unsplit sections,
+    /// chunk span for sub-split chunks, or body-row span for split GFM table continuations).
     pub start_byte: usize,
-    /// UTF-8 byte end offset of the governing section in the trimmed source input.
+    /// UTF-8 byte end offset in the trimmed source input.
     pub end_byte: usize,
 }
 
@@ -293,6 +294,7 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
         heading_path: Vec<String>,
         heading_id: Option<String>,
         body: String,
+        body_start_byte: usize,
         start_byte: usize,
         end_byte: usize,
     }
@@ -331,10 +333,12 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
         if !in_fence {
             if let Some((lvl, title)) = parse_atx_heading_line(lt) {
                 if !cur_body.trim().is_empty() {
+                    let lead = cur_body.len() - cur_body.trim_start().len();
                     sections.push(RawSection {
                         heading_path: cur_path.clone(),
                         heading_id: cur_id.clone(),
                         body: cur_body.trim().to_string(),
+                        body_start_byte: cur_start_byte + lead,
                         start_byte: cur_start_byte,
                         end_byte: cursor_byte,
                     });
@@ -356,10 +360,12 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
     }
 
     if !cur_body.trim().is_empty() {
+        let lead = cur_body.len() - cur_body.trim_start().len();
         sections.push(RawSection {
             heading_path: cur_path,
             heading_id: cur_id,
             body: cur_body.trim().to_string(),
+            body_start_byte: cur_start_byte + lead,
             start_byte: cur_start_byte,
             end_byte: cursor_byte,
         });
@@ -393,10 +399,12 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
             continue;
         }
 
-        let blocks = split_fence_and_table_safe_blocks(&sec.body, limit);
+        let blocks = split_fence_and_table_safe_blocks(&sec.body, sec.body_start_byte, limit);
         let mut acc = String::new();
+        let mut acc_start = 0usize;
+        let mut acc_end = 0usize;
         for blk in blocks {
-            if !acc.is_empty() && acc.chars().count() + blk.chars().count() + 2 > limit {
+            if !acc.is_empty() && acc.chars().count() + blk.text.chars().count() + 2 > limit {
                 let md = acc.trim().to_string();
                 let plain = prepend_breadcrumb(breadcrumb.as_deref(), &extract_plain_text(&md));
                 let char_len = md.chars().count();
@@ -409,15 +417,18 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
                     plain_text: plain,
                     char_len,
                     content_hash,
-                    start_byte: sec.start_byte,
-                    end_byte: sec.end_byte,
+                    start_byte: acc_start,
+                    end_byte: acc_end,
                 });
                 acc.clear();
             }
-            if !acc.is_empty() {
+            if acc.is_empty() {
+                acc_start = blk.start_byte;
+            } else {
                 acc.push_str("\n\n");
             }
-            acc.push_str(&blk);
+            acc_end = blk.end_byte;
+            acc.push_str(&blk.text);
         }
         if !acc.trim().is_empty() {
             let md = acc.trim().to_string();
@@ -432,8 +443,8 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
                 plain_text: plain,
                 char_len,
                 content_hash,
-                start_byte: sec.start_byte,
-                end_byte: sec.end_byte,
+                start_byte: acc_start,
+                end_byte: acc_end,
             });
         }
     }
@@ -454,13 +465,36 @@ fn prepend_breadcrumb(breadcrumb: Option<&str>, plain: &str) -> String {
     }
 }
 
+struct SourceBlock {
+    text: String,
+    start_byte: usize,
+    end_byte: usize,
+}
+
+fn trim_span(src: &str, range_start: usize, range_end: usize) -> (usize, usize) {
+    let slice = &src[range_start..range_end];
+    let lead = slice.len() - slice.trim_start().len();
+    let trail = slice.len() - slice.trim_end().len();
+    let start = range_start + lead;
+    let end = range_end.saturating_sub(trail);
+    if start <= end {
+        (start, end)
+    } else {
+        (range_start, range_start)
+    }
+}
+
 /// Split a section into fence-safe blocks, and if any single GFM table block exceeds `limit`,
 /// split it strictly on row boundaries while repeating the table header + delimiter rows.
-fn split_fence_and_table_safe_blocks(body: &str, limit: usize) -> Vec<String> {
-    let raw_blocks = split_fence_safe_blocks(body);
+fn split_fence_and_table_safe_blocks(
+    body: &str,
+    body_start_byte: usize,
+    limit: usize,
+) -> Vec<SourceBlock> {
+    let raw_blocks = split_fence_safe_blocks(body, body_start_byte);
     let mut out = Vec::with_capacity(raw_blocks.len());
     for blk in raw_blocks {
-        if blk.chars().count() > limit {
+        if blk.text.chars().count() > limit {
             if let Some(table_parts) = split_large_gfm_table(&blk, limit) {
                 out.extend(table_parts);
                 continue;
@@ -471,29 +505,62 @@ fn split_fence_and_table_safe_blocks(body: &str, limit: usize) -> Vec<String> {
     out
 }
 
-fn split_large_gfm_table(block: &str, limit: usize) -> Option<Vec<String>> {
-    let lines: Vec<&str> = block.lines().collect();
-    if lines.len() < 3 || !lines[0].contains('|') || !is_table_sep_row(lines[1]) {
+fn split_large_gfm_table(block: &SourceBlock, limit: usize) -> Option<Vec<SourceBlock>> {
+    struct LineSpan<'a> {
+        text: &'a str,
+        start_byte: usize,
+        end_byte: usize,
+    }
+
+    let mut lines = Vec::new();
+    let mut offset = block.start_byte;
+    for raw_line in block.text.split_inclusive('\n') {
+        let no_lf = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+        let text = no_lf.strip_suffix('\r').unwrap_or(no_lf);
+        lines.push(LineSpan {
+            text,
+            start_byte: offset,
+            end_byte: offset + text.len(),
+        });
+        offset += raw_line.len();
+    }
+
+    if lines.len() < 3 || !lines[0].text.contains('|') || !is_table_sep_row(lines[1].text) {
         return None;
     }
-    let header_prefix = format!("{}\n{}", lines[0], lines[1]);
+    let header_prefix = format!("{}\n{}", lines[0].text, lines[1].text);
     let mut parts = Vec::new();
     let mut cur = header_prefix.clone();
     let mut has_body_row = false;
+    let mut chunk_start = 0usize;
+    let mut chunk_end = 0usize;
 
-    for &row in &lines[2..] {
-        if has_body_row && cur.chars().count() + row.chars().count() + 1 > limit {
-            parts.push(cur);
+    for row in &lines[2..] {
+        if has_body_row && cur.chars().count() + row.text.chars().count() + 1 > limit {
+            parts.push(SourceBlock {
+                text: cur,
+                start_byte: chunk_start,
+                end_byte: chunk_end,
+            });
             cur = header_prefix.clone();
+            has_body_row = false;
         }
+        if !has_body_row {
+            chunk_start = row.start_byte;
+        }
+        chunk_end = row.end_byte;
         cur.push('\n');
-        cur.push_str(row);
+        cur.push_str(row.text);
         has_body_row = true;
     }
     if has_body_row {
-        parts.push(cur);
+        parts.push(SourceBlock {
+            text: cur,
+            start_byte: chunk_start,
+            end_byte: chunk_end,
+        });
     }
-    if parts.is_empty() {
+    if parts.len() <= 1 {
         None
     } else {
         Some(parts)
@@ -509,9 +576,11 @@ fn is_table_sep_row(line: &str) -> bool {
             .all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'))
 }
 
-fn split_fence_safe_blocks(body: &str) -> Vec<String> {
+fn split_fence_safe_blocks(body: &str, body_start_byte: usize) -> Vec<SourceBlock> {
     let mut blocks = Vec::new();
-    let mut cur = String::new();
+    let mut block_raw_start = 0usize;
+    let mut block_open = false;
+    let mut rel_cursor = 0usize;
     let mut in_fence = false;
     let mut fence_char = b'`';
     let mut fence_len = 0usize;
@@ -534,17 +603,36 @@ fn split_fence_safe_blocks(body: &str) -> Vec<String> {
         }
 
         if !in_fence && raw_line.trim().is_empty() {
-            if !cur.trim().is_empty() {
-                blocks.push(cur.trim().to_string());
-                cur.clear();
+            if block_open {
+                let (ts, te) = trim_span(body, block_raw_start, rel_cursor);
+                if ts < te {
+                    blocks.push(SourceBlock {
+                        text: body[ts..te].to_string(),
+                        start_byte: body_start_byte + ts,
+                        end_byte: body_start_byte + te,
+                    });
+                }
+                block_open = false;
             }
+            rel_cursor += raw_line.len();
             continue;
         }
-        cur.push_str(raw_line);
+        if !block_open {
+            block_raw_start = rel_cursor;
+            block_open = true;
+        }
+        rel_cursor += raw_line.len();
     }
 
-    if !cur.trim().is_empty() {
-        blocks.push(cur.trim().to_string());
+    if block_open {
+        let (ts, te) = trim_span(body, block_raw_start, body.len());
+        if ts < te {
+            blocks.push(SourceBlock {
+                text: body[ts..te].to_string(),
+                start_byte: body_start_byte + ts,
+                end_byte: body_start_byte + te,
+            });
+        }
     }
     blocks
 }
@@ -666,4 +754,84 @@ fn collapse_plain_whitespace(s: &str) -> String {
     }
 
     out.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sub_split_paragraph_chunks_have_distinct_monotonic_utf8_spans() {
+        let p1 = "Paragraph one café 🦀 discusses parsing performance with exact byte spans across multi-byte UTF-8 source text without drifting.";
+        let p2 = "Paragraph two 日本語 continues with another substantial block of prose designed to exceed the two hundred char limit when paired.";
+        let p3 = "Paragraph three naïve finishes the oversized section cleanly with distinct trailing offsets inside the trimmed markdown document.";
+        let input = format!("\n  # Section One\n\n{p1}\n\n{p2}\n\n{p3}\n  ");
+        let trimmed = input.trim();
+
+        let chunks = chunk_markdown(&input, 200);
+        assert!(
+            chunks.len() >= 3,
+            "expected >=3 sub-split chunks, got {}",
+            chunks.len()
+        );
+
+        let mut prev_end = 0usize;
+        for (i, ch) in chunks.iter().enumerate() {
+            assert!(ch.start_byte < ch.end_byte, "chunk {i} empty span");
+            assert!(ch.end_byte <= trimmed.len(), "chunk {i} out of bounds");
+            if i > 0 {
+                assert!(
+                    ch.start_byte >= prev_end,
+                    "chunk {i} start {} < prev_end {prev_end}",
+                    ch.start_byte
+                );
+                assert!(
+                    ch.start_byte > chunks[i - 1].start_byte,
+                    "chunk {i} start not strictly increasing"
+                );
+            }
+            assert_eq!(
+                &trimmed[ch.start_byte..ch.end_byte],
+                ch.markdown,
+                "chunk {i} byte span must slice exact markdown"
+            );
+            prev_end = ch.end_byte;
+        }
+    }
+
+    #[test]
+    fn sub_split_gfm_table_chunks_track_body_row_spans() {
+        let mut md = String::from("# Data\n\n| Item | Note |\n| --- | --- |\n");
+        for i in 0..16 {
+            md.push_str(&format!("| Row {i:02} café | 🦀 value {i:02} |\n"));
+        }
+        let trimmed = md.trim();
+        let chunks = chunk_markdown(&md, 200);
+        assert!(
+            chunks.len() >= 3,
+            "expected >=3 table chunks, got {}",
+            chunks.len()
+        );
+
+        let mut prev_end = 0usize;
+        for (i, ch) in chunks.iter().enumerate() {
+            assert!(ch.start_byte < ch.end_byte && ch.end_byte <= trimmed.len());
+            if i > 0 {
+                assert!(
+                    ch.start_byte > prev_end,
+                    "table chunk {i} must advance past prev_end"
+                );
+                let sliced = &trimmed[ch.start_byte..ch.end_byte];
+                assert!(
+                    !sliced.starts_with("| Item | Note |"),
+                    "continuation chunk {i} span must point to body rows, not header"
+                );
+                assert!(
+                    ch.markdown.ends_with(sliced),
+                    "continuation chunk {i} must end with its exact source body rows"
+                );
+            }
+            prev_end = ch.end_byte;
+        }
+    }
 }

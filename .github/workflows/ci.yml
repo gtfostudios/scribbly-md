@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test, release, wasm32)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit and conformance tests
+        run: cargo test
+
+      - name: Build release artifacts
+        run: cargo build --release
+
+      - name: Check wasm32-unknown-unknown library target
+        run: cargo check --lib --target wasm32-unknown-unknown
+
+      - name: Upload release shared library
+        uses: actions/upload-artifact@v4
+        with:
+          name: libscribbly-md-linux
+          path: target/release/libscribbly_md.so
+          if-no-files-found: error
+
+  php-ffi:
+    name: PHP ${{ matrix.php-version }} FFI smoke test
+    needs: rust
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ['8.4', '8.3']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: ffi
+          ini-values: ffi.enable=true
+          coverage: none
+
+      - name: Download release shared library
+        uses: actions/download-artifact@v4
+        with:
+          name: libscribbly-md-linux
+          path: target/release
+
+      - name: Run PHP FFI smoke test
+        env:
+          SCRIBBLY_MD_LIB: ./target/release/libscribbly_md.so
+        run: php bindings/php/tests/smoke.php

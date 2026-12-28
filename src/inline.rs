@@ -6,7 +6,7 @@
 use memchr::{memchr2, memchr3};
 
 use crate::emoji::lookup_shortcode;
-use crate::escape::{is_safe_url, push_escaped, push_escaped_text};
+use crate::escape::{is_safe_url, push_escaped, push_escaped_href, push_escaped_text};
 use crate::RenderOptions;
 
 pub const SPOILER_OPEN_HTML: &str = "<button type=\"button\" class=\"ui-spoiler\" data-spoiler-toggle=\"true\" aria-expanded=\"false\" aria-label=\"Reveal spoiler\" data-tooltip=\"Reveal spoiler\"><span class=\"ui-spoiler-text\">";
@@ -27,9 +27,10 @@ pub fn push_inline_text(
 ) {
     let bytes = text.as_bytes();
 
-    // SIMD fast path: every `||spoiler||` has `|`, every `:emoji:` and `http(s)://` has `:`,
-    // every `@mention` has `@`, and every `[[wikilink]]` has `[`.
-    // Checking `:` instead of `h`/`H` skips scanning on >95% of English prose at NEON/AVX2 speed.
+    // SIMD fast path: every `||spoiler||` contains `|`, every `:emoji:` and `http(s)://` contains `:`,
+    // every `@mention` contains `@`, and every `[[wikilink]]` contains `[`.
+    // Checking `:` instead of `h`/`H` lets `memchr2(b'|', b':', bytes)` skip prose without inline
+    // delimiters or colons at NEON/AVX2 speed.
     let has_mention_map = !in_link && !opts.mentions.is_empty();
     let needs_scan = if has_mention_map {
         memchr3(b'|', b':', b'@', bytes).is_some()
@@ -80,7 +81,7 @@ fn scan_segment(
             if *spoiler_open {
                 // Close a cross-event spoiler opened earlier in this block
                 if i > plain_start {
-                    push_escaped(out, &text[plain_start..i]);
+                    push_escaped_text(out, &text[plain_start..i]);
                 }
                 out.push_str(SPOILER_CLOSE_HTML);
                 *spoiler_open = false;
@@ -94,7 +95,7 @@ fn scan_segment(
                     let inner = &text[i + 2..i + 2 + close_rel];
                     if !inner.is_empty() {
                         if i > plain_start {
-                            push_escaped(out, &text[plain_start..i]);
+                            push_escaped_text(out, &text[plain_start..i]);
                         }
                         out.push_str(SPOILER_OPEN_HTML);
                         let mut dummy = false;
@@ -109,7 +110,7 @@ fn scan_segment(
                     if has_later_spoiler_delim {
                         // Cross-event rich spoiler (e.g. ||**bold** secret||): open here, close in later Text
                         if i > plain_start {
-                            push_escaped(out, &text[plain_start..i]);
+                            push_escaped_text(out, &text[plain_start..i]);
                         }
                         out.push_str(SPOILER_OPEN_HTML);
                         *spoiler_open = true;
@@ -130,7 +131,7 @@ fn scan_segment(
                         push_escaped_text(out, &text[plain_start..i]);
                     }
                     out.push_str("<a href=\"");
-                    push_escaped(out, clean_url);
+                    push_escaped_href(out, clean_url);
                     if opts.output_style == crate::OutputStyle::Semantic {
                         out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">");
                     } else {
@@ -161,7 +162,7 @@ fn scan_segment(
                         push_escaped_text(out, &text[plain_start..i]);
                     }
                     out.push_str("<a href=\"");
-                    push_escaped(out, &slug);
+                    push_escaped_href(out, &slug);
                     out.push_str("\" class=\"wikilink\">");
                     push_escaped_text(out, label);
                     out.push_str("</a>");

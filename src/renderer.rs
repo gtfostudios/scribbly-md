@@ -17,8 +17,8 @@ use std::io::{self, Write as IoWrite};
 use memchr::memchr;
 
 use pulldown_cmark::{
-    Alignment, BlockQuoteKind, CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag,
-    TagEnd,
+    Alignment, BlockQuoteKind, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options,
+    Parser, Tag, TagEnd,
 };
 
 use crate::embeds::{extract_x_status, extract_youtube_id, push_x_embed, push_youtube_embed};
@@ -841,28 +841,46 @@ impl<'a> RendererState<'a> {
                 }
             }
             Tag::Link {
-                dest_url, title, ..
+                link_type,
+                dest_url,
+                title,
+                ..
             } => {
                 let raw_url = dest_url.trim();
-                if let Some((kind, id)) = parse_draft_action(raw_url) {
-                    self.link_stack.push(ActiveLink::DraftAction {
-                        kind,
-                        id,
-                        label: String::new(),
-                    });
-                    return;
+                if *link_type != LinkType::Email {
+                    if let Some((kind, id)) = parse_draft_action(raw_url) {
+                        self.link_stack.push(ActiveLink::DraftAction {
+                            kind,
+                            id,
+                            label: String::new(),
+                        });
+                        return;
+                    }
                 }
 
-                if is_safe_url(raw_url) {
+                // `pulldown-cmark` omits `mailto:` on `LinkType::Email` autolinks.
+                let mailto_buf;
+                let effective_url = if *link_type == LinkType::Email
+                    && !raw_url.is_empty()
+                    && (raw_url.len() < 7
+                        || !raw_url.as_bytes()[..7].eq_ignore_ascii_case(b"mailto:"))
+                {
+                    mailto_buf = format!("mailto:{raw_url}");
+                    mailto_buf.as_str()
+                } else {
+                    raw_url
+                };
+
+                if is_safe_url(effective_url) {
                     self.out.push_str("<a href=\"");
-                    push_escaped_href(self.out, raw_url);
+                    push_escaped_href(self.out, effective_url);
                     if self.is_semantic() {
                         self.out.push('"');
                     } else {
                         self.out
                             .push_str("\" class=\"text-accent hover:underline font-medium\"");
                     }
-                    if is_external_http_url(raw_url) {
+                    if is_external_http_url(effective_url) {
                         self.out
                             .push_str(" target=\"_blank\" rel=\"noopener noreferrer\"");
                     }

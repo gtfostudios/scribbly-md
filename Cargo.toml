@@ -1,6 +1,6 @@
 [package]
 name = "scribbly-md"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 description = "SIMD-accelerated Rust CommonMark + GFM Markdown engine with zero-JS syntax highlighting, frontmatter, math, TOC, OCR normalizer, and RAG chunker (rlib + C-ABI + PHP FFI + WASM + CLI)"
 license = "MIT OR Apache-2.0"

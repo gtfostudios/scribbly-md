@@ -83,6 +83,26 @@ export async function loadScribblyMd(wasmUrl) {
       const [ptr, len] = ensureInput(markdown);
       return readResult(exp.scribbly_md_wasm_normalize(ptr, len));
     },
+    highlightRanges(lang, code) {
+      const [codePtr, codeLen] = ensureInput(code);
+      if (!codeLen) return [];
+      const langBytes = encoder.encode(lang || '');
+      const langPtr = langBytes.length ? exp.scribbly_md_wasm_alloc(langBytes.length) : 0;
+      try {
+        if (langPtr) {
+          new Uint8Array(exp.memory.buffer, langPtr, langBytes.length).set(langBytes);
+        }
+        return JSON.parse(
+          readResult(
+            exp.scribbly_md_wasm_highlight_ranges_json(langPtr, langBytes.length, codePtr, codeLen)
+          ) || '[]'
+        );
+      } finally {
+        if (langPtr) {
+          exp.scribbly_md_wasm_dealloc(langPtr, langBytes.length);
+        }
+      }
+    },
     dispose() {
       if (scratchPtr && scratchCap) {
         exp.scribbly_md_wasm_dealloc(scratchPtr, scratchCap);

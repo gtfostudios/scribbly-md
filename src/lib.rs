@@ -533,6 +533,27 @@ mod wasm_abi {
             })
         }
     }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn scribbly_md_wasm_highlight_ranges_json(
+        lang_ptr: *const u8,
+        lang_len: usize,
+        code_ptr: *const u8,
+        code_len: usize,
+    ) -> u32 {
+        unsafe {
+            run_wasm(code_ptr, code_len, |code| {
+                let lang = if !lang_ptr.is_null() && lang_len > 0 {
+                    let lb = slice::from_raw_parts(lang_ptr, lang_len);
+                    String::from_utf8_lossy(lb)
+                } else {
+                    std::borrow::Cow::Borrowed("")
+                };
+                serde_json::to_string(&highlight_ranges(lang.as_ref(), code))
+                    .unwrap_or_else(|_| "[]".to_string())
+            })
+        }
+    }
 }
 
 #[cfg(test)]

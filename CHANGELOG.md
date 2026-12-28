@@ -4,6 +4,24 @@ All notable changes to `scribbly-md` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-28
+### Fixed
+- **Angle-bracket email autolinks (`LinkType::Email` in `src/renderer.rs`):** Prepends `mailto:` before `is_safe_url()` and `push_escaped_href()` for `LinkType::Email` links (matching `pulldown-cmark`'s HTML renderer and skipping draft-action parsing), fixing `<user@example.org>` autolinks (CommonMark `spec.txt` examples `#612` and `#613`).
+- **Accurate sub-split RAG chunk byte spans (`src/extract.rs`):** `chunk_markdown()` now tracks `SourceBlock` UTF-8 `start_byte` and `end_byte` offsets within the trimmed input for sub-split chunks (and body-row spans for split GFM tables whose headers are repeated synthetically) instead of inheriting the parent section's full span. Added 2 unit tests verifying distinct, monotonically increasing spans.
+- **Consistent URL and spoiler text escaping (`src/inline.rs`):** Switched bare URL autolinks and wikilink `href` attributes to `push_escaped_href()`, switched spoiler plain-text segments to `push_escaped_text()`, and rewrote the `memchr2(b'|', b':', bytes)` comment accurately (removed the unverified percentage claim).
+
+### Changed
+- **Direct `HighlightSink` architecture (`src/highlight.rs`):** Refactored all 11 syntax-highlighting language families around `HighlightSink` (`push_plain`, `push_token`). `HtmlSink` writes HTML spans directly and `RangeSink` emits `Vec<HighlightRange>` directly with zero intermediate HTML `String` allocation or re-parsing. Added 2 unit tests covering `&`, `<`, `>`, `"`, `'`, and multi-byte UTF-8 offsets across all 11 families.
+
+### Added
+- **WASM `highlightRanges()` export (`src/lib.rs`, `bindings/wasm/scribbly-md.js`):** Added `scribbly_md_wasm_highlight_ranges_json` under `wasm_abi` and JS wrapper `highlightRanges(lang, code)` (reusing the persistent scratch buffer for `code` and allocating/freeing `lang`). `SCRIBBLY_MD_ABI_VERSION` remains `4`.
+- **Clean-room conformance suite & `#[ignore]` official spec audit (`tests/spec_conformance.rs`):** Expanded always-on clean-room tests (10 passing, bringing total Rust tests to 35 passed + 1 ignored) and added `official_spec_txt_audit` without committing CC-BY-SA spec fixtures. Verified 0 discrepancies on `spec.txt` (672 examples: 360 exact matches, 312 categorized deltas/omissions) and `extensions.txt` (30 examples: 4 exact matches, 26 categorized deltas).
+- **GitHub Actions CI (`.github/workflows/ci.yml`):** Added `rust` job (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`, `cargo check --lib --target wasm32-unknown-unknown`) and `php-ffi` matrix (PHP 8.3 and 8.4) running `bindings/php/tests/smoke.php`.
+
+### Docs
+- Re-ran single-session v0.4.2 benchmarks across 1 MiB, 10 MiB, and PHP 8.5 (`BENCHMARKS.md`, `README.md`) with exact binary sizes (901 KiB CLI, 965 KiB `.so`), exact competitor versions (including `Parsedown 1.8.0`), and explicit disclosure of host load average (`39.06` to `30.05` on 4 cores).
+- Updated `SECURITY.md` and `TODO.md` with the spec audit security counts, `<img>` `title` omission, and CI status.
+
 ## [0.4.1] - 2026-12-28
 ### Security
 - **Invisible Unicode Smuggling Defense:** Automatically strips Unicode Tag block (`U+E0000..=U+E007F`) and Bidi override/isolate controls (`U+202A..=U+202E`, `U+2066..=U+2069`) in `render_markdown()` and `normalize_markdown()` with a zero-allocation ASCII fast path.

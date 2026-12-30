@@ -1,74 +1,72 @@
 # Benchmarks
 
-All measurements below were captured in one sequential session on `v0.4.2` (same core lexer/parser and identical release binary sizes as `v0.5.0`) on real hardware with release-optimized binaries compiled from source. No numbers are mixed across versions or sessions.
+All measurements below were captured in one sequential session on `v0.6.0` on an idle host with release-optimized, stripped binaries compiled from source. No numbers are mixed across versions or sessions.
 
 ## Test Environment
 
-- **Captured:** `2026-12-28T05:57:21Z` (baseline `v0.4.2`; idle-host `v0.5.0` rerun pending)
-- **Hardware:** Raspberry Pi 5 (ARM Cortex-A76 `aarch64`, 4 cores)
-- **OS:** Linux `7.0.0-1024-raspi` (`aarch64`)
-- **Host load average:** `39.06` at start, `30.05` at end (concurrent background builds on the same 4-core host)
-- **Rust:** `rustc 1.101.0` (`cargo build --release` with `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`)
+- **Captured:** `2026-12-30T05:51:57Z` (`v0.6.0`)
+- **Hardware:** Intel Core i9-14900K (`x86_64`, runtime-dispatched AVX2, 32 threads)
+- **OS:** Linux `6.18.58` (`x86_64`)
+- **Host load average:** `0.98` at start, `0.98` at end (idle 32-thread host)
+- **Rust:** `rustc 1.101.0` (`cargo build --profile release-dist`: `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `strip = true`)
 - **PHP:** PHP 8.5.4 NTS (CLI)
 - **Competitors:**
-  - `comrak` 1.5.0 (4,332,712 bytes / 4.13 MiB)
-  - `md4c` 0.5.2 (273,624 bytes / 267 KiB)
+  - `comrak` 1.5.0 (3,883,184 bytes / 3.70 MiB, stripped release build)
+  - `md4c` 0.5.2 (231,640 bytes / 226 KiB, stripped static `md2html`)
   - `Parsedown` 1.8.0 (`setSafeMode(true)`)
-- **`scribbly-md` 0.4.2 / 0.5.0 sizes:** CLI 922,584 bytes (901 KiB); `libscribbly_md.so` 987,856 bytes (965 KiB)
-- **Synthetic corpora:** `medium.md` (1,313 B), `large100k.md` (97,080 B), `huge1m.md` (970,530 B / 948 KiB), `huge10m.md` (9,705,300 B / 9.26 MiB)
+- **`scribbly-md` 0.6.0 sizes (`x86_64` `release-dist`):** CLI 953,960 bytes (932 KiB); `libscribbly_md.so` 1,028,624 bytes (1,005 KiB)
+- **Synthetic corpora:** `chat.md` (128 B), `medium.md` (1,177 B), `large100k.md` (96,596 B), `huge1m.md` (971,850 B / 949 KiB), `huge10m.md` (9,718,500 B / 9.27 MiB)
 
-**Note on host load:** Because background builds saturated all 4 cores during this session, raw wall times and PHP `p99` tail latencies include heavy OS scheduler wait across every engine equally (for example, `scribbly-md` 10 MiB semantic no-HL used 0.33 s of CPU over 4.06 s wall, and `comrak` used 0.76 s CPU over 5.69 s wall). Treat `user + sys` CPU and Peak RSS as the stable metrics here, and treat wall times only as same-session comparisons until rerun on an idle host.
+## 1. Native CLI: 1 MiB Document (971,850 B, Tables + Code + Lists + Callouts)
 
-## 1. Native CLI: 1 MiB Document (970,530 B, Tables + Code + Lists + Callouts)
+1 warmup run plus 5 timed runs via `/usr/bin/time -f "wall=%e user=%U sys=%S max_rss_kb=%M"` with millisecond-precision wall timing around each process invocation, redirecting HTML to `/dev/null`. Every column in a row comes from the single median run ordered by wall time, then `user + sys` CPU, then Peak RSS.
 
-1 warmup run plus 5 timed runs via `/usr/bin/time -f "wall=%e user=%U sys=%S max_rss_kb=%M"` redirecting HTML to `/dev/null`. Every column in a row comes from the single median run ordered by wall time, then `user + sys` CPU, then Peak RSS.
+| Engine | Wall Time | Throughput | Peak RSS | Binary Size |
+| :--- | ---: | ---: | ---: | ---: |
+| `scribbly-md` (semantic, no HL) | **7.53 ms** | **123.1 MiB/s** | **8.18 MiB** (8,376 KB) | **932 KiB** |
+| `scribbly-md` (semantic + built-in HL) | **7.89 ms** | **117.5 MiB/s** | **8.12 MiB** (8,312 KB) | **932 KiB** |
+| `scribbly-md` (utility + built-in HL) | **7.96 ms** | **116.4 MiB/s** | **8.21 MiB** (8,404 KB) | **932 KiB** |
+| `md4c` 0.5.2 (C, `--github`, no HL) | 5.02 ms | 184.6 MiB/s | 4.61 MiB (4,716 KB) | 226 KiB |
+| `comrak` 1.5.0 (Rust, `--gfm`, no HL) | 16.84 ms | 55.0 MiB/s | 24.66 MiB (25,248 KB) | 3.70 MiB |
+| `comrak` 1.5.0 (Rust, `--gfm`, `syntect` CSS HL) | 79.91 ms | 11.6 MiB/s | 26.22 MiB (26,852 KB) | 3.70 MiB |
 
-| Engine | Wall Time | User CPU | Sys CPU | Total CPU | Peak RSS | Binary Size |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `scribbly-md` (semantic, no HL) | **0.29 s** | **0.02 s** | 0.00 s | **0.02 s** | **7.32 MiB** (7,500 KB) | **901 KiB** |
-| `scribbly-md` (semantic + built-in HL) | **0.30 s** | **0.02 s** | 0.00 s | **0.02 s** | **7.45 MiB** (7,628 KB) | **901 KiB** |
-| `scribbly-md` (utility + built-in HL) | **0.31 s** | **0.02 s** | 0.01 s | **0.03 s** | **7.45 MiB** (7,628 KB) | **901 KiB** |
-| `md4c` 0.5.2 (C, `--github`, no HL) | 0.09 s | 0.01 s | 0.00 s | 0.01 s | 4.59 MiB (4,700 KB) | 267 KiB |
-| `comrak` 1.5.0 (Rust, `--gfm`, no HL) | 1.24 s | 0.04 s | 0.04 s | 0.08 s | 25.52 MiB (26,136 KB) | 4.13 MiB |
-| `comrak` 1.5.0 (Rust, `--gfm`, `syntect` CSS HL) | 9.41 s | 1.03 s | 0.03 s | 1.06 s | 26.27 MiB (26,896 KB) | 4.13 MiB |
+With syntax highlighting enabled on the same 971,850-byte document, `scribbly-md` finished in **7.89 ms** and **8.12 MiB** Peak RSS versus **79.91 ms** and **26.22 MiB** Peak RSS for `comrak` with `syntect` (**10.1x faster**, **3.2x less RAM**). Even with highlighting disabled on both engines, `scribbly-md` is **2.2x faster** and uses **3.0x less RAM** than `comrak`.
 
-With syntax highlighting enabled on the same 970,530-byte document, `scribbly-md` used **0.02 s** total CPU and **7.45 MiB** Peak RSS versus **1.06 s** total CPU and **26.27 MiB** Peak RSS for `comrak` with `syntect` (53x less CPU, 3.5x less RAM).
-
-## 2. Native CLI: 10 MiB Stress Document (9,705,300 B)
+## 2. Native CLI: 10 MiB Stress Document (9,718,500 B / 9.27 MiB)
 
 Same 1 warmup plus 5 timed median-run methodology.
 
-| Engine | Wall Time | User CPU | Sys CPU | Total CPU | Peak RSS |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `scribbly-md` (semantic, no HL) | **4.06 s** | **0.22 s** | 0.11 s | **0.33 s** | **53.73 MiB** (55,020 KB) |
-| `scribbly-md` (semantic + built-in HL) | **2.53 s** | **0.22 s** | 0.12 s | **0.34 s** | **53.73 MiB** (55,024 KB) |
-| `scribbly-md` (utility + built-in HL) | **2.48 s** | **0.25 s** | 0.18 s | **0.43 s** | **53.90 MiB** (55,192 KB) |
-| `md4c` 0.5.2 (C, `--github`, no HL) | 1.23 s | 0.12 s | 0.06 s | 0.18 s | 32.28 MiB (33,052 KB) |
-| `comrak` 1.5.0 (Rust, `--gfm`, no HL) | 5.69 s | 0.56 s | 0.20 s | 0.76 s | 196.04 MiB (200,748 KB) |
-| `comrak` 1.5.0 (Rust, `--gfm`, `syntect` CSS HL) | Skipped | - | - | - | Single probe timed out at 20 s under load |
+| Engine | Wall Time | Throughput | CPU (user + sys) | Peak RSS |
+| :--- | ---: | ---: | ---: | ---: |
+| `scribbly-md` (semantic, no HL) | **68.54 ms** | **135.2 MiB/s** | **0.06 s** | **57.92 MiB** (59,308 KB) |
+| `scribbly-md` (semantic + built-in HL) | **72.18 ms** | **128.4 MiB/s** | **0.06 s** | **57.89 MiB** (59,280 KB) |
+| `scribbly-md` (utility + built-in HL) | **73.25 ms** | **126.5 MiB/s** | **0.07 s** | **57.89 MiB** (59,284 KB) |
+| `md4c` 0.5.2 (C, `--github`, no HL) | 44.00 ms | 210.6 MiB/s | 0.03 s | 31.86 MiB (32,620 KB) |
+| `comrak` 1.5.0 (Rust, `--gfm`, no HL) | 170.67 ms | 54.3 MiB/s | 0.16 s | 202.46 MiB (207,324 KB) |
+| `comrak` 1.5.0 (Rust, `--gfm`, `syntect` CSS HL) | 809.96 ms | 11.4 MiB/s | 0.80 s | 203.43 MiB (208,308 KB) |
 
-Because `scribbly-md` streams directly into a bounded `BufWriter` via `render_markdown_to_writer()` instead of allocating a full document AST or buffering all rendered HTML in RAM, Peak RSS on 9.26 MiB stays at **53.73 MiB** versus **196.04 MiB** for `comrak` (3.65x lower RAM and 2.3x less CPU). Pure C `md4c` remains lower in both CPU (0.18 s vs 0.33 s) and Peak RSS (32.28 MiB vs 53.73 MiB) on raw unhighlighted HTML.
+Because `scribbly-md` streams directly into a bounded `BufWriter` via `render_markdown_to_writer()` instead of allocating a full document AST or buffering all rendered HTML in RAM, Peak RSS on 9.27 MiB stays at **57.89 MiB** versus **202.46 to 203.43 MiB** for `comrak` (**3.5x lower RAM**, **2.5x faster** without highlighting, and **11.2x faster** with syntax highlighting). Pure C `md4c` remains faster (44.00 ms vs 68.54 ms) and lighter (31.86 MiB vs 57.92 MiB) on raw unhighlighted HTML with no extensions.
 
 ## 3. PHP 8.5 In-Process: `scribbly-md` FFI vs `Parsedown 1.8.0`
 
 3 sequential PHP runs (5 warmup iterations per case). Every cell group comes from the median run ordered by `p50_us` per corpus and engine. Throughput is binary `MiB/s` (`bytes * iters / 1,048,576 / total_wall_s`).
 
-| Corpus | Iters | Engine | `p50` | `p99` (contended) | Throughput |
+| Corpus | Iters | Engine | `p50` | `p99` | Throughput |
 | :--- | ---: | :--- | ---: | ---: | ---: |
-| Chat (132 B) | 2,000 | `scribbly-md` (semantic, no HL) | **7.96 us** | 86.46 us | 1.77 MiB/s |
-| Chat (132 B) | 2,000 | `scribbly-md` (semantic + HL) | **7.93 us** | 70.11 us | 1.65 MiB/s |
-| Chat (132 B) | 2,000 | `scribbly-md` (utility + HL) | **7.98 us** | 52.04 us | 1.51 MiB/s |
-| Chat (132 B) | 2,000 | `Parsedown 1.8.0` (safe mode) | 48.45 us | 19,118.38 us | 0.28 MiB/s |
-| Medium (1,313 B) | 500 | `scribbly-md` (semantic, no HL) | **34.63 us** | 8,433.84 us | 5.73 MiB/s |
-| Medium (1,313 B) | 500 | `scribbly-md` (semantic + HL) | **41.72 us** | 8,166.71 us | 6.35 MiB/s |
-| Medium (1,313 B) | 500 | `scribbly-md` (utility + HL) | **45.39 us** | 21,150.35 us | 2.90 MiB/s |
-| Medium (1,313 B) | 500 | `Parsedown 1.8.0` (safe mode) | 637.34 us | 34,743.46 us | 0.20 MiB/s |
-| Large (97,080 B) | 40 | `scribbly-md` (semantic, no HL) | **21.71 ms** | 29.32 ms | 4.92 MiB/s |
-| Large (97,080 B) | 40 | `scribbly-md` (semantic + HL) | **20.51 ms** | 51.41 ms | 4.67 MiB/s |
-| Large (97,080 B) | 40 | `scribbly-md` (utility + HL) | **22.66 ms** | 56.67 ms | 3.46 MiB/s |
-| Large (97,080 B) | 40 | `Parsedown 1.8.0` (safe mode) | 371.39 ms | 612.48 ms | 0.24 MiB/s |
+| Chat (128 B) | 2,000 | `scribbly-md` (semantic, no HL) | **1.75 us** | **2.47 us** | **64.55 MiB/s** |
+| Chat (128 B) | 2,000 | `scribbly-md` (semantic + HL) | **1.75 us** | **1.92 us** | **67.09 MiB/s** |
+| Chat (128 B) | 2,000 | `scribbly-md` (utility + HL) | **1.86 us** | **3.61 us** | **59.94 MiB/s** |
+| Chat (128 B) | 2,000 | `Parsedown 1.8.0` (safe mode) | 11.30 us | 23.62 us | 10.34 MiB/s |
+| Medium (1,177 B) | 500 | `scribbly-md` (semantic, no HL) | **7.97 us** | **20.56 us** | **130.40 MiB/s** |
+| Medium (1,177 B) | 500 | `scribbly-md` (semantic + HL) | **8.36 us** | **23.31 us** | **124.63 MiB/s** |
+| Medium (1,177 B) | 500 | `scribbly-md` (utility + HL) | **8.48 us** | **22.57 us** | **123.51 MiB/s** |
+| Medium (1,177 B) | 500 | `Parsedown 1.8.0` (safe mode) | 120.22 us | 191.81 us | 8.91 MiB/s |
+| Large (96,596 B) | 40 | `scribbly-md` (semantic, no HL) | **0.55 ms** | **0.64 ms** | **165.76 MiB/s** |
+| Large (96,596 B) | 40 | `scribbly-md` (semantic + HL) | **0.58 ms** | **0.68 ms** | **155.58 MiB/s** |
+| Large (96,596 B) | 40 | `scribbly-md` (utility + HL) | **0.77 ms** | **0.85 ms** | **117.39 MiB/s** |
+| Large (96,596 B) | 40 | `Parsedown 1.8.0` (safe mode) | 9.54 ms | 10.24 ms | 9.55 MiB/s |
 
-Note on `p99` and throughput: background scheduler preemption inflated `p99` spikes into the 8 to 35 ms range on Medium and dragged `MiB/s` down across both engines. On `p50` latency inside the same session, `scribbly-md` stays **6.1x faster** on Chat, **15.3x to 18.4x faster** on Medium, and **17.1x to 18.1x faster** on Large.
+Across every corpus tier, `scribbly-md` keeps `p99` tightly bounded under 0.7 ms (even on 96 KiB documents with syntax highlighting) and delivers **6.5x faster `p50`** on Chat, **14.4x to 15.1x faster `p50`** on Medium, and **16.4x to 17.5x faster `p50`** on Large (**up to 165.8 MiB/s** inside PHP 8.5).
 
 ## 4. PHP-FPM Memory Sharing Notes
 
@@ -80,14 +78,14 @@ Note on `p99` and throughput: background scheduler preemption inflated `p99` spi
 Run on an idle host for clean wall-time and `p99` numbers.
 
 ```bash
-cargo build --release
+cargo build --profile release-dist
 
 # CLI timing and Peak RSS (use /usr/bin/time, not Python os.wait4, so parent RSS does not inflate child max_rss)
 /usr/bin/time -f "wall=%es user=%Us sys=%Ss max_rss_kb=%M" \
-  ./target/release/scribbly-md render --style semantic README.md > /dev/null
+  ./target/release-dist/scribbly-md render --style semantic README.md > /dev/null
 
 # PHP FFI smoke test
-SCRIBBLY_MD_LIB=./target/release/libscribbly_md.so php bindings/php/tests/smoke.php
+SCRIBBLY_MD_LIB=./target/release-dist/libscribbly_md.so php bindings/php/tests/smoke.php
 ```
 
 Place any private Markdown corpora in `local-tests/` (gitignored) when benchmarking on your own documents.

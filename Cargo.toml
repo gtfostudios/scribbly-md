@@ -8,7 +8,7 @@ repository = "https://github.com/gtfostudios/scribbly-md"
 readme = "README.md"
 keywords = ["markdown", "commonmark", "gfm", "ffi", "syntax-highlighting"]
 categories = ["text-processing", "parsing", "web-programming"]
-exclude = ["dist/", "local/", "local-tests/", "packaging/", ".github/"]
+exclude = ["dist/", "local/", "local-tests/", "packaging/", ".github/", "composer.json"]
 rust-version = "1.82"
 
 [lib]

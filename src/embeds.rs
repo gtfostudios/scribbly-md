@@ -1,7 +1,7 @@
 //! Fast zero-regex parsers and HTML renderers for standalone YouTube and X/Twitter embeds.
 
 use crate::escape::push_escaped;
-use crate::OutputStyle;
+use crate::{OutputStyle, RenderOptions};
 
 /// Extract a valid 11-character YouTube video ID from watch, youtu.be, shorts, or embed URLs.
 pub fn extract_youtube_id(raw_url: &str) -> Option<&str> {
@@ -91,7 +91,7 @@ pub fn push_youtube_embed(
     out: &mut String,
     video_id: &str,
     title: Option<&str>,
-    style: OutputStyle,
+    opts: &RenderOptions,
 ) {
     let display_title = match title.map(str::trim) {
         Some(t)
@@ -102,11 +102,16 @@ pub fn push_youtube_embed(
         _ => "YouTube Video",
     };
 
-    out.push_str(
-        "<figure class=\"scribbly-embed scribbly-embed-youtube\" data-scribbly-youtube=\"",
+    out.push_str("<figure");
+    opts.push_class_attr(
+        out,
+        "embed_youtube",
+        Some("scribbly-embed scribbly-embed-youtube"),
+        Some("scribbly-embed scribbly-embed-youtube"),
     );
+    out.push_str(" data-scribbly-youtube=\"");
     out.push_str(video_id);
-    if style == OutputStyle::Semantic {
+    if opts.output_style == OutputStyle::Semantic {
         out.push_str("\"><iframe src=\"https://www.youtube-nocookie.com/embed/");
     } else {
         out.push_str(
@@ -116,7 +121,7 @@ pub fn push_youtube_embed(
     out.push_str(video_id);
     out.push_str("?rel=0\" title=\"");
     push_escaped(out, display_title);
-    if style == OutputStyle::Semantic {
+    if opts.output_style == OutputStyle::Semantic {
         out.push_str(
             "\" loading=\"lazy\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" referrerpolicy=\"strict-origin-when-cross-origin\" allowfullscreen></iframe></figure>\n",
         );
@@ -128,14 +133,21 @@ pub fn push_youtube_embed(
 }
 
 /// Write a privacy-friendly (`data-dnt="true"`) X/Twitter embed `<figure>`.
-pub fn push_x_embed(out: &mut String, handle: &str, tweet_id: &str, style: OutputStyle) {
+pub fn push_x_embed(out: &mut String, handle: &str, tweet_id: &str, opts: &RenderOptions) {
+    out.push_str("<figure");
+    opts.push_class_attr(
+        out,
+        "embed_x",
+        Some("scribbly-embed scribbly-embed-x"),
+        Some("scribbly-embed scribbly-embed-x"),
+    );
     out.push_str(
-        "<figure class=\"scribbly-embed scribbly-embed-x\" data-scribbly-x=\"true\"><blockquote class=\"twitter-tweet\" data-theme=\"light\" data-dnt=\"true\"><a href=\"https://twitter.com/",
+        " data-scribbly-x=\"true\"><blockquote class=\"twitter-tweet\" data-theme=\"light\" data-dnt=\"true\"><a href=\"https://twitter.com/",
     );
     out.push_str(handle);
     out.push_str("/status/");
     out.push_str(tweet_id);
-    if style == OutputStyle::Semantic {
+    if opts.output_style == OutputStyle::Semantic {
         out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">View post by @");
     } else {
         out.push_str(

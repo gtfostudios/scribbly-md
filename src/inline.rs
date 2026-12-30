@@ -43,10 +43,34 @@ impl DocInlineHints {
 }
 
 #[inline]
-pub fn spoiler_tags(style: OutputStyle) -> (&'static str, &'static str) {
+pub fn spoiler_close_tag(style: OutputStyle) -> &'static str {
     match style {
-        OutputStyle::Semantic => (SPOILER_OPEN_SEMANTIC_HTML, SPOILER_CLOSE_SEMANTIC_HTML),
-        OutputStyle::Utility => (SPOILER_OPEN_UTILITY_HTML, SPOILER_CLOSE_UTILITY_HTML),
+        OutputStyle::Semantic => SPOILER_CLOSE_SEMANTIC_HTML,
+        OutputStyle::Utility => SPOILER_CLOSE_UTILITY_HTML,
+    }
+}
+
+#[inline]
+fn push_spoiler_open(out: &mut String, opts: &RenderOptions) {
+    if opts.class_overrides.is_empty() || !opts.class_overrides.contains_key("spoiler") {
+        let open = match opts.output_style {
+            OutputStyle::Semantic => SPOILER_OPEN_SEMANTIC_HTML,
+            OutputStyle::Utility => SPOILER_OPEN_UTILITY_HTML,
+        };
+        out.push_str(open);
+        return;
+    }
+    match opts.output_style {
+        OutputStyle::Semantic => {
+            out.push_str("<span");
+            opts.push_class_attr(out, "spoiler", Some("scribbly-spoiler"), None);
+            out.push_str(" role=\"button\" tabindex=\"0\" aria-expanded=\"false\">");
+        }
+        OutputStyle::Utility => {
+            out.push_str("<button type=\"button\"");
+            opts.push_class_attr(out, "spoiler", None, Some("scribbly-spoiler-btn"));
+            out.push_str(" data-scribbly-spoiler=\"true\" aria-expanded=\"false\" aria-label=\"Reveal spoiler\"><span class=\"scribbly-spoiler-text\">");
+        }
     }
 }
 
@@ -152,7 +176,7 @@ fn scan_segment(
             && i + 1 < len
             && bytes[i + 1] == b'|'
         {
-            let (spoiler_open_html, spoiler_close_html) = spoiler_tags(opts.output_style);
+            let spoiler_close_html = spoiler_close_tag(opts.output_style);
             if *spoiler_open {
                 if i > plain_start {
                     push_escaped_text(out, &text[plain_start..i]);
@@ -178,7 +202,7 @@ fn scan_segment(
                         if i > plain_start {
                             push_escaped_text(out, &text[plain_start..i]);
                         }
-                        out.push_str(spoiler_open_html);
+                        push_spoiler_open(out, opts);
                         let inner_first = next_trigger(
                             inner.as_bytes(),
                             0,
@@ -222,7 +246,7 @@ fn scan_segment(
                         if i > plain_start {
                             push_escaped_text(out, &text[plain_start..i]);
                         }
-                        out.push_str(spoiler_open_html);
+                        push_spoiler_open(out, opts);
                         *spoiler_open = true;
                         i += 2;
                         plain_start = i;
@@ -265,13 +289,9 @@ fn scan_segment(
                         }
                         out.push_str("<a href=\"");
                         push_escaped_href(out, clean_url);
-                        if opts.output_style == OutputStyle::Semantic {
-                            out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">");
-                        } else {
-                            out.push_str(
-                                "\" class=\"scribbly-link\" target=\"_blank\" rel=\"noopener noreferrer\">",
-                            );
-                        }
+                        out.push('"');
+                        opts.push_class_attr(out, "link", None, Some("scribbly-link"));
+                        out.push_str(" target=\"_blank\" rel=\"noopener noreferrer\">");
                         push_escaped_text(out, clean_url);
                         out.push_str("</a>");
                         i = end_idx;
@@ -320,7 +340,9 @@ fn scan_segment(
                     }
                     out.push_str("<a href=\"");
                     push_escaped_href(out, &slug);
-                    out.push_str("\" class=\"wikilink\">");
+                    out.push('"');
+                    opts.push_class_attr(out, "wikilink", Some("wikilink"), Some("wikilink"));
+                    out.push('>');
                     push_escaped_text(out, label);
                     out.push_str("</a>");
                     i = end_idx;
@@ -355,7 +377,14 @@ fn scan_segment(
                     }
                     out.push_str("<a href=\"");
                     push_escaped_href(out, href);
-                    out.push_str("\" class=\"scribbly-mention\" data-scribbly-mention=\"");
+                    out.push('"');
+                    opts.push_class_attr(
+                        out,
+                        "mention",
+                        Some("scribbly-mention"),
+                        Some("scribbly-mention"),
+                    );
+                    out.push_str(" data-scribbly-mention=\"");
                     push_escaped(out, username);
                     out.push_str("\">@");
                     push_escaped_text(out, username);

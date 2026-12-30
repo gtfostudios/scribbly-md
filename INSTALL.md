@@ -12,8 +12,8 @@ cargo build --release
 
 This produces:
 
-- CLI binary: `target/release/scribbly-md` (901 KiB / 922,584 bytes)
-- Shared library: `target/release/libscribbly_md.so` (Linux, 965 KiB / 987,856 bytes), `.dylib` (macOS), or `scribbly_md.dll` (Windows)
+- CLI binary: `target/release/scribbly-md` (901 KiB `arm64` / 932 KiB `amd64`)
+- Shared library: `target/release/libscribbly_md.so` (Linux, 965 KiB `arm64` / 1,005 KiB `amd64`), `.dylib` (macOS), or `scribbly_md.dll` (Windows)
 
 Install system-wide on Linux:
 
@@ -61,7 +61,7 @@ Include [`css/scribbly-hl.css`](css/scribbly-hl.css) to style syntax-highlightin
 
 ## 5. WebAssembly (`wasm32-unknown-unknown` + SIMD128)
 
-`scribbly-md` exports a zero-dependency WASM ABI (`scribbly_md_wasm_*`) and ships a browser ES module loader at [`bindings/wasm/scribbly-md.js`](bindings/wasm/scribbly-md.js) that reuses a persistent linear-memory input buffer across calls (call `md.dispose()` when tearing down):
+`scribbly-md` exports a zero-dependency WASM ABI (`scribbly_md_wasm_*`) and ships a browser ES module loader at [`bindings/wasm/scribbly-md.js`](bindings/wasm/scribbly-md.js) that reuses a persistent linear-memory input buffer across calls (call `md.dispose()` when tearing down). Prebuilt `scribbly-md-v<ver>-wasm32.tar.gz` bundles (both baseline `scribbly_md.wasm` ~504 KiB and `scribbly_md_simd128.wasm` ~507 KiB, plus JS loader and CSS stylesheets) are attached to [GitHub Releases](https://github.com/gtfostudios/scribbly-md/releases), or build from source:
 
 ```bash
 rustup target add wasm32-unknown-unknown

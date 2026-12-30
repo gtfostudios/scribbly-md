@@ -31,7 +31,20 @@ For zero-overhead PHP-FPM preloading (recommended in production so `ffi.enable =
 - `allow_local_images`: `false`
 - `allow_external_images`: `false`
 
-When `mentions`, `image_host_allowlist`, or `local_image_prefixes` is non-empty, `render()` falls back to the JSON `scribbly_md_render` entrypoint automatically.
+When `mentions`, `image_host_allowlist`, `local_image_prefixes`, or `class_overrides` is non-empty, `render()` falls back to the JSON `scribbly_md_render` entrypoint automatically.
+
+### Custom Design-System Class Overrides
+
+Pass `class_overrides` (`array<string, string>`) to attach or replace CSS classes on specific elements (`h1`..`h6`, `p`, `blockquote`, `callout`, `callout_note`..`callout_caution`, `callout_title`, `callout_body`, `code_inline`, `code_block`, `code_header`, `code_pre`, `table_wrap`, `table`, `thead_row`, `tr`, `th`, `td`, `link`, `wikilink`, `mention`, `spoiler`, `list_ul`, `list_ol`, `list_item`, `task_item`, `em`, `strong`, `del`, `hr`, `footnote_ref`, `footnote_def`, `figure`, `image`, `embed_youtube`, `embed_x`). All values are HTML-attribute-escaped; an empty string `""` suppresses the default class.
+
+```php
+$html = Markdown::render($doc, [
+    'class_overrides' => [
+        'h1' => 'text-3xl font-bold',
+        'link' => 'underline text-blue-600',
+    ],
+]);
+```
 
 ## Methods
 

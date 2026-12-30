@@ -138,7 +138,8 @@ CDEF;
      *   emoji_shortcodes?: bool,
      *   local_image_prefixes?: list<string>,
      *   image_host_allowlist?: list<string>,
-     *   mentions?: array<string, array{username: string, href: string}>
+     *   mentions?: array<string, array{username: string, href: string}>,
+     *   class_overrides?: array<string, string>
      * } $options
      */
     public static function render(string $markdown, array $options = []): ?string
@@ -153,7 +154,8 @@ CDEF;
         // Zero-JSON bitmask fast path whenever no string-list or map options are supplied
         $needsJson = (isset($options['mentions']) && $options['mentions'] !== [])
             || (isset($options['image_host_allowlist']) && $options['image_host_allowlist'] !== [])
-            || (isset($options['local_image_prefixes']) && $options['local_image_prefixes'] !== []);
+            || (isset($options['local_image_prefixes']) && $options['local_image_prefixes'] !== [])
+            || (isset($options['class_overrides']) && $options['class_overrides'] !== []);
         if (!$needsJson) {
             $flags = self::packFlags($options);
             return self::consume($ffi, $ffi->scribbly_md_render_flags($markdown, strlen($markdown), $flags));

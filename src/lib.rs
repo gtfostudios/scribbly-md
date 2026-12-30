@@ -128,9 +128,52 @@ pub struct RenderOptions {
     pub image_host_allowlist: Vec<String>,
     /// Pre-resolved lowercase username -> MentionTarget map passed from callers (avoids FFI callbacks).
     pub mentions: HashMap<String, MentionTarget>,
+    /// Optional per-slot CSS class overrides (e.g. `{"h1": "title", "link": "prose-link"}`).
+    /// Values are HTML-attribute-escaped on emission; an empty string suppresses the default class.
+    pub class_overrides: HashMap<String, String>,
 }
 
 impl RenderOptions {
+    /// Look up an optional per-slot CSS class override (zero-cost fast path when empty).
+    #[inline]
+    pub(crate) fn class_override(&self, slot: &str) -> Option<&str> {
+        if self.class_overrides.is_empty() {
+            None
+        } else {
+            self.class_overrides.get(slot).map(String::as_str)
+        }
+    }
+
+    /// Emit ` class="..."` using `class_overrides[slot]` when present (HTML-escaped),
+    /// otherwise falling back to the style's trusted static default class (if any).
+    #[inline]
+    pub(crate) fn push_class_attr(
+        &self,
+        out: &mut String,
+        slot: &str,
+        default_semantic: Option<&str>,
+        default_utility: Option<&str>,
+    ) {
+        if let Some(custom) = self.class_override(slot) {
+            if !custom.is_empty() {
+                out.push_str(" class=\"");
+                escape::push_escaped(out, custom);
+                out.push('"');
+            }
+            return;
+        }
+        let def = match self.output_style {
+            OutputStyle::Semantic => default_semantic,
+            OutputStyle::Utility => default_utility,
+        };
+        if let Some(cls) = def {
+            if !cls.is_empty() {
+                out.push_str(" class=\"");
+                out.push_str(cls);
+                out.push('"');
+            }
+        }
+    }
     /// Preset for interactive chat/forum UIs: soft breaks, auto-embeds, spoilers, emoji, and highlighting.
     pub fn chat() -> Self {
         Self {
@@ -190,6 +233,7 @@ impl RenderOptions {
             local_image_prefixes: Vec::new(),
             image_host_allowlist: Vec::new(),
             mentions: HashMap::new(),
+            class_overrides: HashMap::new(),
         }
     }
 }
@@ -216,6 +260,7 @@ impl Default for RenderOptions {
             local_image_prefixes: Vec::new(),
             image_host_allowlist: Vec::new(),
             mentions: HashMap::new(),
+            class_overrides: HashMap::new(),
         }
     }
 }
@@ -1194,6 +1239,75 @@ mod tests {
             assert!(out.contains("title=\"Cap\""));
             assert!(out.contains("data-scribbly-spoiler=\"true\""));
             assert!(out.contains("🚀"));
+            scribbly_md_free(res.ptr, res.len);
+        }
+    }
+
+    #[test]
+    fn class_overrides_apply_in_both_modes_and_escape_attributes() {
+        let mut overrides = HashMap::new();
+        overrides.insert("h1".to_string(), "ds-title".to_string());
+        overrides.insert("p".to_string(), "ds-body".to_string());
+        overrides.insert("link".to_string(), "ds-link".to_string());
+        overrides.insert("code_inline".to_string(), "ds-code".to_string());
+        overrides.insert("callout_warning".to_string(), "ds-warn".to_string());
+        overrides.insert("callout_title".to_string(), "ds-warn-title".to_string());
+        overrides.insert("spoiler".to_string(), "ds-spoiler".to_string());
+        overrides.insert("embed_youtube".to_string(), "ds-yt".to_string());
+        overrides.insert("blockquote".to_string(), "".to_string());
+
+        let md = "# Title\n\nText with `code`, [site](https://example.com), ||secret||.\n\n> [!WARNING]\n> Watch out.\n\n> Plain quote.\n\nhttps://youtu.be/dQw4w9WgXcQ\n";
+
+        // 1. Semantic mode: overrides add custom classes cleanly
+        let sem_opts = RenderOptions {
+            auto_embeds: true,
+            class_overrides: overrides.clone(),
+            ..Default::default()
+        };
+        let sem_html = render_markdown(md, &sem_opts);
+        assert!(sem_html.contains("<h1 id=\"title\" class=\"ds-title\">Title</h1>"));
+        assert!(sem_html.contains("<p class=\"ds-body\">"));
+        assert!(sem_html.contains("<code class=\"ds-code\">code</code>"));
+        assert!(sem_html.contains("class=\"ds-link\""));
+        assert!(sem_html.contains("<span class=\"ds-spoiler\""));
+        assert!(
+            sem_html.contains("<aside class=\"ds-warn\"><p class=\"ds-warn-title\">Warning</p>")
+        );
+        assert!(sem_html.contains("<figure class=\"ds-yt\" data-scribbly-youtube=\"dQw4w9WgXcQ\">"));
+
+        // 2. Utility mode: overrides replace defaults, and empty string suppresses class
+        let util_opts = RenderOptions {
+            output_style: OutputStyle::Utility,
+            auto_embeds: true,
+            class_overrides: overrides,
+            ..Default::default()
+        };
+        let util_html = render_markdown(md, &util_opts);
+        assert!(util_html.contains("<h1 id=\"title\" class=\"ds-title\">Title</h1>"));
+        assert!(
+            util_html.contains("<blockquote>\n"),
+            "empty override should strip blockquote class"
+        );
+        assert!(!util_html.contains("scribbly-blockquote"));
+        assert!(util_html.contains("class=\"ds-spoiler\" data-scribbly-spoiler=\"true\""));
+
+        // 3. Attribute-escape XSS defense + JSON C-ABI path
+        let json_opts = r#"{"class_overrides":{"h1":"ok\" onclick=\"alert(1)"}}"#;
+        let xss_md = "# Hi";
+        // SAFETY: `xss_md` and `json_opts` are valid UTF-8 byte slices for the duration of the
+        // call, and `res` is freed immediately after reading `res.ptr..res.ptr + res.len`.
+        unsafe {
+            let res = scribbly_md_render(
+                xss_md.as_ptr().cast::<c_char>(),
+                xss_md.len(),
+                json_opts.as_ptr().cast::<c_char>(),
+                json_opts.len(),
+            );
+            assert_eq!(res.err, 0);
+            let out =
+                std::str::from_utf8(slice::from_raw_parts(res.ptr.cast::<u8>(), res.len)).unwrap();
+            assert!(out.contains("class=\"ok&quot; onclick=&quot;alert(1)\""));
+            assert!(!out.contains("onclick=\"alert"));
             scribbly_md_free(res.ptr, res.len);
         }
     }

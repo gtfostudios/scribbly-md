@@ -96,4 +96,20 @@ assertTrue(is_string($mathHtml) && !str_contains($mathHtml, 'title: Guide') && s
 $ranges = Markdown::highlightRanges('rust', 'pub fn add() -> u32 { 42 }');
 assertTrue(is_array($ranges) && count($ranges) >= 3 && $ranges[0]['kind'] === 'kw', 'highlightRanges() returned token byte offsets (' . count((array)$ranges) . ')');
 
+$customHtml = Markdown::render("# Custom\n\n[Link](https://example.com) and `code`", [
+    'class_overrides' => [
+        'h1' => 'ds-h1',
+        'link' => 'ds-a" onclick="alert(1)',
+        'code_inline' => 'ds-code',
+    ],
+]);
+assertTrue(
+    is_string($customHtml)
+    && str_contains($customHtml, '<h1 id="custom" class="ds-h1">Custom</h1>')
+    && str_contains($customHtml, '<code class="ds-code">code</code>')
+    && str_contains($customHtml, 'class="ds-a&quot; onclick=&quot;alert(1)"')
+    && !str_contains($customHtml, 'onclick="alert'),
+    'render() applied class_overrides and HTML-escaped attribute values'
+);
+
 echo "\nAll scribbly-md PHP FFI smoke tests passed!\n";

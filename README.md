@@ -1,6 +1,6 @@
 # scribbly-md
 
-A fast, memory-safe CommonMark and GitHub Flavored Markdown engine written in Rust, built on SIMD-accelerated `pulldown-cmark` 0.13 and shipped as a Rust crate (`rlib`), a 901 KiB zero-dependency CLI (`scribbly-md`), a 965 KiB C-ABI shared library (`libscribbly_md.so` / `.dylib` / `.dll`), WebAssembly (`wasm32-unknown-unknown`), and standalone PHP 8.2+ FFI bindings.
+A fast, memory-safe CommonMark and GitHub Flavored Markdown engine written in Rust, built on SIMD-accelerated `pulldown-cmark` 0.13 and shipped as a Rust crate (`rlib`), a 901 to 932 KiB zero-dependency CLI (`scribbly-md`), a ~965 KiB C-ABI shared library (`libscribbly_md.so` / `.dylib` / `.dll`), WebAssembly (`wasm32-unknown-unknown`, ~504 KiB), and standalone PHP 8.2+ FFI bindings.
 
 Named after the Australian scribbly gum (*Eucalyptus haemastoma*), whose smooth white bark is etched with natural "handwriting" trails.
 
@@ -25,34 +25,35 @@ We built `scribbly-md` to give Rust, PHP, C, shell, and browser projects one tin
 
 ## Head-to-Head Numbers
 
-Measured in one sequential session on `v0.4.2` (same core parser, `901 KiB` CLI and `965 KiB` `.so` as `v0.5.0`) on a Raspberry Pi 5 (ARM Cortex-A76 `aarch64`, 4 cores, Linux 7.0.0-1024-raspi, PHP 8.5.4 NTS, `rustc 1.101.0`, `comrak` 1.5.0, `md4c` 0.5.2, `Parsedown` 1.8.0 safe mode). Host load average during this session was 39.06 at start to 30.05 at end due to concurrent background builds, so wall times and PHP `p99` values include OS scheduler wait; `user + sys` CPU and Peak RSS stay stable, and every row ran in the same session.
+Measured in one sequential session on `v0.6.0` on an idle `x86_64` AVX2 host (Intel Core i9-14900K, 32 threads, Linux 6.18.58, host load average 0.98 start to 0.98 end, PHP 8.5.4 NTS, `rustc 1.101.0`, `comrak` 1.5.0, `md4c` 0.5.2, `Parsedown` 1.8.0 safe mode).
 
-### 10 MiB Stress Document (9.26 MiB, Native CLI: Median of 5)
+### 10 MiB Stress Document (9.27 MiB, Native CLI: Median of 5)
 
-| Engine | Wall Time | CPU (user + sys) | Peak RSS | Binary Size |
+| Engine | Wall Time | Throughput | Peak RSS | Binary Size |
 | :--- | ---: | ---: | ---: | ---: |
-| `scribbly-md` (Rust, semantic, no HL) | **4.06 s** | **0.33 s** | **53.73 MiB** | **901 KiB** |
-| `scribbly-md` (Rust, semantic + HL) | **2.53 s** | **0.34 s** | **53.73 MiB** | **901 KiB** |
-| `scribbly-md` (Rust, utility + HL) | **2.48 s** | **0.43 s** | **53.90 MiB** | **901 KiB** |
-| `comrak` 1.5.0 (Rust, `--gfm`, no HL) | 5.69 s | 0.76 s | 196.04 MiB | 4.13 MiB |
-| `md4c` 0.5.2 (C, `--github`, no HL) | 1.23 s | 0.18 s | 32.28 MiB | 267 KiB |
+| `scribbly-md` (Rust, semantic, no HL) | **68.54 ms** | **135.2 MiB/s** | **57.92 MiB** | **932 KiB** |
+| `scribbly-md` (Rust, semantic + HL) | **72.18 ms** | **128.4 MiB/s** | **57.89 MiB** | **932 KiB** |
+| `scribbly-md` (Rust, utility + HL) | **73.25 ms** | **126.5 MiB/s** | **57.89 MiB** | **932 KiB** |
+| `comrak` 1.5.0 (Rust, `--gfm`, no HL) | 170.67 ms | 54.3 MiB/s | 202.46 MiB | 3.70 MiB |
+| `comrak` 1.5.0 (Rust, `--gfm`, `syntect` CSS HL) | 809.96 ms | 11.4 MiB/s | 203.43 MiB | 3.70 MiB |
+| `md4c` 0.5.2 (C, `--github`, no HL) | 44.00 ms | 210.6 MiB/s | 31.86 MiB | 226 KiB |
 
-### 1 MiB Document With Syntax Highlighting (948 KiB, Median of 5)
+### 1 MiB Document With Syntax Highlighting (949 KiB, Median of 5)
 
-| Engine | Wall Time | CPU (user + sys) | Peak RSS | Result |
+| Engine | Wall Time | Throughput | Peak RSS | Result |
 | :--- | ---: | ---: | ---: | :--- |
-| `scribbly-md` (semantic + built-in HL) | **0.30 s** | **0.02 s** | **7.45 MiB** | **53x less CPU, 3.5x less RAM** |
-| `comrak` 1.5.0 (`--gfm --syntax-highlighting css`) | 9.41 s | 1.06 s | 26.27 MiB | Pulls in `syntect` + `onig_sys` C regex |
+| `scribbly-md` (semantic + built-in HL) | **7.89 ms** | **117.5 MiB/s** | **8.12 MiB** | **10.1x faster, 3.2x less RAM** |
+| `comrak` 1.5.0 (`--gfm --syntax-highlighting css`) | 79.91 ms | 11.6 MiB/s | 26.22 MiB | Pulls in `syntect` + `onig_sys` C regex |
 
 ### PHP 8.5 In-Process (`scribbly-md` FFI vs `Parsedown 1.8.0` Safe Mode, Median of 3)
 
 | Corpus | `scribbly-md` (Semantic, no HL) | `scribbly-md` (Semantic + HL) | `Parsedown 1.8.0` (safe) | `p50` Ratio |
 | :--- | ---: | ---: | ---: | :--- |
-| Chat (132 B, 2,000 iters) | **7.96 us** | **7.93 us** | 48.45 us | **6.1x faster** |
-| Medium (1,313 B, 500 iters) | **34.63 us** | **41.72 us** | 637.34 us | **15.3x to 18.4x faster** |
-| Large (97,080 B, 40 iters) | **21.71 ms** | **20.51 ms** | 371.39 ms | **17.1x to 18.1x faster** |
+| Chat (128 B, 2,000 iters) | **1.75 us** (`p99` 2.47 us) | **1.75 us** (`p99` 1.92 us) | 11.30 us (`p99` 23.62 us) | **6.5x faster** |
+| Medium (1,177 B, 500 iters) | **7.97 us** (`p99` 20.56 us) | **8.36 us** (`p99` 23.31 us) | 120.22 us (`p99` 191.81 us) | **14.4x to 15.1x faster** |
+| Large (96,596 B, 40 iters) | **0.55 ms** (165.8 MiB/s) | **0.58 ms** (155.6 MiB/s) | 9.54 ms (9.55 MiB/s) | **16.4x to 17.5x faster** |
 
-*(Honest trade-off: pure C `md4c` still uses roughly 1.8x less CPU and 1.7x less Peak RSS on raw unhighlighted 10 MiB HTML because it emits via raw C callbacks without Rust `String` buffering, syntax highlighting, heading slugging, or extension scanning. Also, these baseline `v0.4.2` numbers were recorded under heavy background load, so wall-clock throughput needs a clean idle-host `v0.5.0` rerun. If you only need raw CommonMark/GFM HTML in C with zero extensions, `md4c` is hard to beat. If you want memory-safe Rust, built-in zero-JS syntax highlighting, PHP FFI/WASM, frontmatter, TOC, OCR normalization, and RAG chunking in one 901 KiB binary, `scribbly-md` beats full-AST Rust engines on both CPU and RAM.)*
+*(Honest trade-off: pure C `md4c` still runs roughly 1.56x faster and uses 1.8x less Peak RSS on raw unhighlighted 10 MiB HTML because it emits via raw C callbacks without Rust `String` buffering, syntax highlighting, heading slugging, or extension scanning. If you only need raw CommonMark/GFM HTML in C with zero extensions, `md4c` is hard to beat. If you want memory-safe Rust, built-in zero-JS syntax highlighting, PHP FFI/WASM, frontmatter, TOC, OCR normalization, and RAG chunking in one <1 MiB binary, `scribbly-md` beats full-AST Rust engines on both speed and RAM.)*
 
 See [BENCHMARKS.md](BENCHMARKS.md) for full methodology, per-tier tables, `p99` tails, and reproduction steps.
 
@@ -150,7 +151,7 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 ## Core Features
 
 - **CommonMark + GFM:** Tables (with or without outer pipes, escaped pipes, inline code with pipes), task lists, strikethrough, footnotes, nested lists, nested blockquotes, `#anchor` links, angle-bracket `mailto:` email autolinks, and backslash escapes.
-- **Two Output Styles & Presets:** Defaults to clean framework-free `"semantic"` HTML5 (`RenderOptions::default()`), with opt-in self-contained `.scribbly-*` `"utility"` markup (styled with [`css/scribbly-prose.css`](css/scribbly-prose.css) via `--scribbly-*` custom properties), plus `RenderOptions::chat()` and `RenderOptions::strict_gfm()` presets.
+- **Two Output Styles, Presets & Custom Class Overrides:** Defaults to clean framework-free `"semantic"` HTML5 (`RenderOptions::default()`), with opt-in self-contained `.scribbly-*` `"utility"` markup (styled with [`css/scribbly-prose.css`](css/scribbly-prose.css) via `--scribbly-*` custom properties), `RenderOptions::chat()` and `RenderOptions::strict_gfm()` presets, plus optional per-slot `class_overrides` (`HashMap<String, String>`, HTML-attribute-escaped) for custom design systems.
 - **Frontmatter (`YAML` & `TOML`):** Recognizes leading `---` and `+++` blocks, omits them from rendered HTML/plain text/TOC, and exposes them via `extract_frontmatter()`.
 - **Optional Modern Extensions:** LaTeX math passthrough (`$...$` and `$$...$$`), definition lists (`<dl>`/`<dt>`/`<dd>`), subscript/superscript (`~sub~`, `^sup^`), wikilinks (`[[Page]]`, `[[Page|Label]]`), GFM alert callouts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`, emitting exact GitHub `.markdown-alert-{note,tip,important,warning,caution}` in Semantic mode or `.scribbly-callout-*` in Utility mode), toggleable cross-event spoilers (`||**bold** secret||`, `.scribbly-spoiler` in Semantic mode or `.scribbly-spoiler-btn` button in Utility mode), toggleable emoji shortcodes, bare-URL autolinking, pre-resolved `@mentions` (`.scribbly-mention`), standalone YouTube/X auto-embeds (`.scribbly-embed-*`), preserved `<img title="...">` attributes, and Mermaid `<pre class="mermaid">` passthrough.
 - **Zero-JS Syntax Highlighting & CSS Custom Highlight API:** Byte-level lexer for 11 language families (`php`, `rust`, `js`/`ts`, `json`, `sql`, `bash`, `python`, `c`/`c++`/`c#`/`go`/`java`/`kotlin`, `html`/`xml`, `css`, `yaml`/`toml`) built around a direct `HighlightSink` with a 64 KiB cap per block, a reference light/dark stylesheet at [`css/scribbly-hl.css`](css/scribbly-hl.css), and `highlight_ranges()` (Rust, C-ABI, PHP FFI, and WASM `highlightRanges()`) with zero intermediate HTML allocation.
@@ -163,9 +164,9 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 
 | Suite | Command | Coverage |
 | :--- | :--- | :--- |
-| Rust unit + spec + C-ABI tests | `cargo test` | 41 passed, 0 failed, 1 ignored (31 lib tests + 10 clean-room `spec_conformance` tests + 1 `#[ignore]` official `spec.txt`/`extensions.txt` audit) |
+| Rust unit + spec + C-ABI tests | `cargo test` | 42 passed, 0 failed, 1 ignored (32 lib tests + 10 clean-room `spec_conformance` tests + 1 `#[ignore]` official `spec.txt`/`extensions.txt` audit) |
 | Strict Clippy & format | `cargo fmt --check && cargo clippy --all-targets -- -D warnings` | Zero compiler or lint warnings |
-| PHP FFI smoke test | `SCRIBBLY_MD_LIB=./target/release/libscribbly_md.so php bindings/php/tests/smoke.php` | 14 live assertions across all PHP FFI methods (ABI v5) |
+| PHP FFI smoke test | `SCRIBBLY_MD_LIB=./target/release/libscribbly_md.so php bindings/php/tests/smoke.php` | 15 live assertions across all PHP FFI methods (ABI v5) |
 | GitHub Actions CI | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Runs `fmt`, `clippy`, `test`, `build --release`, `wasm32-unknown-unknown` check, and PHP 8.3/8.4 FFI smoke test |
 
 ### Official CommonMark 0.31.2 + GFM 0.29 Spec Audit (`#[ignore]`)

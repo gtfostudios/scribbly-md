@@ -25,7 +25,7 @@ use crate::escape::{
 };
 use crate::extract::slugify_heading;
 use crate::highlight::push_highlighted;
-use crate::inline::{push_inline_text, spoiler_tags, DocInlineHints};
+use crate::inline::{push_inline_text, spoiler_close_tag, DocInlineHints};
 use crate::simd::{find_subslice, scan_byte};
 use crate::{OutputStyle, RenderOptions};
 
@@ -487,11 +487,8 @@ impl<'a> RendererState<'a> {
             push_escaped(self.out, slug);
             self.out.push('"');
         }
-        if !self.is_semantic() {
-            self.out.push_str(" class=\"");
-            self.out.push_str(cls);
-            self.out.push('"');
-        }
+        self.opts
+            .push_class_attr(self.out, tag_name, None, Some(cls));
         self.out.push('>');
     }
     /// Render a buffered inline event slice (such as a paragraph) with cross-event `||spoiler||` awareness.
@@ -515,7 +512,7 @@ impl<'a> RendererState<'a> {
     #[inline]
     fn close_dangling_spoiler(&mut self) {
         if self.spoiler_open {
-            self.out.push_str(spoiler_tags(self.opts.output_style).1);
+            self.out.push_str(spoiler_close_tag(self.opts.output_style));
             self.spoiler_open = false;
         }
     }
@@ -530,11 +527,11 @@ impl<'a> RendererState<'a> {
             if let Event::Text(txt) = &inner[0] {
                 let trimmed = txt.trim();
                 if let Some(vid) = extract_youtube_id(trimmed) {
-                    push_youtube_embed(self.out, vid, None, self.opts.output_style);
+                    push_youtube_embed(self.out, vid, None, self.opts);
                     return true;
                 }
                 if let Some((handle, tweet_id)) = extract_x_status(trimmed) {
-                    push_x_embed(self.out, handle, tweet_id, self.opts.output_style);
+                    push_x_embed(self.out, handle, tweet_id, self.opts);
                     return true;
                 }
             }
@@ -556,7 +553,7 @@ impl<'a> RendererState<'a> {
                                 label.push_str(t);
                             }
                         }
-                        push_youtube_embed(self.out, vid, Some(&label), self.opts.output_style);
+                        push_youtube_embed(self.out, vid, Some(&label), self.opts);
                         return true;
                     }
                 }
@@ -596,14 +593,14 @@ impl<'a> RendererState<'a> {
     fn open_list_item(&mut self, is_task: bool, checked: bool) {
         if self.is_semantic() {
             if is_task {
+                self.out.push_str("<li");
+                self.opts
+                    .push_class_attr(self.out, "task_item", Some("task-list-item"), None);
                 if checked {
-                    self.out.push_str(
-                        "<li class=\"task-list-item\"><input type=\"checkbox\" checked disabled> ",
-                    );
+                    self.out
+                        .push_str("><input type=\"checkbox\" checked disabled> ");
                 } else {
-                    self.out.push_str(
-                        "<li class=\"task-list-item\"><input type=\"checkbox\" disabled> ",
-                    );
+                    self.out.push_str("><input type=\"checkbox\" disabled> ");
                 }
                 self.item_stack.push(ListItemState {
                     is_task: true,
@@ -612,7 +609,9 @@ impl<'a> RendererState<'a> {
                     in_suppressed_para: false,
                 });
             } else {
-                self.out.push_str("<li>");
+                self.out.push_str("<li");
+                self.opts.push_class_attr(self.out, "list_item", None, None);
+                self.out.push('>');
                 self.item_stack.push(ListItemState {
                     is_task: false,
                     opened: true,
@@ -623,13 +622,21 @@ impl<'a> RendererState<'a> {
             return;
         }
         if is_task {
+            let def_cls = if checked {
+                "scribbly-task-item scribbly-task-checked"
+            } else {
+                "scribbly-task-item"
+            };
+            self.out.push_str("<li");
+            self.opts
+                .push_class_attr(self.out, "task_item", None, Some(def_cls));
             if checked {
                 self.out.push_str(
-                    "<li class=\"scribbly-task-item scribbly-task-checked\"><span class=\"scribbly-task-box\" aria-hidden=\"true\">&#10003;</span><span class=\"scribbly-task-text\">",
+                    "><span class=\"scribbly-task-box\" aria-hidden=\"true\">&#10003;</span><span class=\"scribbly-task-text\">",
                 );
             } else {
                 self.out.push_str(
-                    "<li class=\"scribbly-task-item\"><span class=\"scribbly-task-box\" aria-hidden=\"true\"></span><span class=\"scribbly-task-text\">",
+                    "><span class=\"scribbly-task-box\" aria-hidden=\"true\"></span><span class=\"scribbly-task-text\">",
                 );
             }
             self.item_stack.push(ListItemState {
@@ -639,7 +646,10 @@ impl<'a> RendererState<'a> {
                 in_suppressed_para: false,
             });
         } else {
-            self.out.push_str("<li class=\"scribbly-list-item\">");
+            self.out.push_str("<li");
+            self.opts
+                .push_class_attr(self.out, "list_item", None, Some("scribbly-list-item"));
+            self.out.push('>');
             self.item_stack.push(ListItemState {
                 is_task: false,
                 opened: true,
@@ -701,11 +711,14 @@ impl<'a> RendererState<'a> {
                 );
             }
             Event::Code(code) => {
-                if self.is_semantic() {
-                    self.out.push_str("<code>");
-                } else {
-                    self.out.push_str("<code class=\"scribbly-inline-code\">");
-                }
+                self.out.push_str("<code");
+                self.opts.push_class_attr(
+                    self.out,
+                    "code_inline",
+                    None,
+                    Some("scribbly-inline-code"),
+                );
+                self.out.push('>');
                 push_escaped_text(self.out, code);
                 self.out.push_str("</code>");
             }
@@ -724,11 +737,10 @@ impl<'a> RendererState<'a> {
                 self.out.push_str("<br>\n");
             }
             Event::Rule => {
-                if self.is_semantic() {
-                    self.out.push_str("<hr>\n");
-                } else {
-                    self.out.push_str("<hr class=\"scribbly-hr\">\n");
-                }
+                self.out.push_str("<hr");
+                self.opts
+                    .push_class_attr(self.out, "hr", None, Some("scribbly-hr"));
+                self.out.push_str(">\n");
             }
             Event::TaskListMarker(checked) => {
                 if *checked {
@@ -738,11 +750,14 @@ impl<'a> RendererState<'a> {
                 }
             }
             Event::FootnoteReference(name) => {
-                if self.is_semantic() {
-                    self.out.push_str("<sup class=\"footnote-ref\">[");
-                } else {
-                    self.out.push_str("<sup class=\"scribbly-footnote-ref\">[");
-                }
+                self.out.push_str("<sup");
+                self.opts.push_class_attr(
+                    self.out,
+                    "footnote_ref",
+                    Some("footnote-ref"),
+                    Some("scribbly-footnote-ref"),
+                );
+                self.out.push_str(">[");
                 push_escaped_text(self.out, name);
                 self.out.push_str("]</sup>");
             }
@@ -769,46 +784,108 @@ impl<'a> RendererState<'a> {
                         return;
                     }
                 }
-                self.out.push_str("<p>");
+                self.out.push_str("<p");
+                self.opts.push_class_attr(self.out, "p", None, None);
+                self.out.push('>');
             }
             Tag::Heading { level, .. } => {
                 self.open_heading(*level, None);
             }
             Tag::BlockQuote(kind) => {
                 if let Some(alert_kind) = kind {
-                    let (variant, label) = match alert_kind {
-                        BlockQuoteKind::Note => ("note", "Note"),
-                        BlockQuoteKind::Tip => ("tip", "Tip"),
-                        BlockQuoteKind::Important => ("important", "Important"),
-                        BlockQuoteKind::Warning => ("warning", "Warning"),
-                        BlockQuoteKind::Caution => ("caution", "Caution"),
+                    let (variant_slot, sem_cls, util_cls, label) = match alert_kind {
+                        BlockQuoteKind::Note => (
+                            "callout_note",
+                            "markdown-alert markdown-alert-note",
+                            "scribbly-callout scribbly-callout-note",
+                            "Note",
+                        ),
+                        BlockQuoteKind::Tip => (
+                            "callout_tip",
+                            "markdown-alert markdown-alert-tip",
+                            "scribbly-callout scribbly-callout-tip",
+                            "Tip",
+                        ),
+                        BlockQuoteKind::Important => (
+                            "callout_important",
+                            "markdown-alert markdown-alert-important",
+                            "scribbly-callout scribbly-callout-important",
+                            "Important",
+                        ),
+                        BlockQuoteKind::Warning => (
+                            "callout_warning",
+                            "markdown-alert markdown-alert-warning",
+                            "scribbly-callout scribbly-callout-warning",
+                            "Warning",
+                        ),
+                        BlockQuoteKind::Caution => (
+                            "callout_caution",
+                            "markdown-alert markdown-alert-caution",
+                            "scribbly-callout scribbly-callout-caution",
+                            "Caution",
+                        ),
                     };
                     self.blockquote_stack.push(true);
+                    self.out.push_str("<aside");
+                    if let Some(custom) = self
+                        .opts
+                        .class_override(variant_slot)
+                        .or_else(|| self.opts.class_override("callout"))
+                    {
+                        if !custom.is_empty() {
+                            self.out.push_str(" class=\"");
+                            push_escaped(self.out, custom);
+                            self.out.push('"');
+                        }
+                    } else {
+                        self.out.push_str(" class=\"");
+                        self.out.push_str(if self.is_semantic() {
+                            sem_cls
+                        } else {
+                            util_cls
+                        });
+                        self.out.push('"');
+                    }
                     if self.is_semantic() {
-                        self.out
-                            .push_str("<aside class=\"markdown-alert markdown-alert-");
-                        self.out.push_str(variant);
-                        self.out.push_str("\"><p class=\"markdown-alert-title\">");
+                        self.out.push_str("><p");
+                        self.opts.push_class_attr(
+                            self.out,
+                            "callout_title",
+                            Some("markdown-alert-title"),
+                            None,
+                        );
+                        self.out.push('>');
                         self.out.push_str(label);
                         self.out.push_str("</p>");
                     } else {
-                        self.out
-                            .push_str("<aside class=\"scribbly-callout scribbly-callout-");
-                        self.out.push_str(variant);
-                        self.out
-                            .push_str("\"><div class=\"scribbly-callout-title\">");
+                        self.out.push_str("><div");
+                        self.opts.push_class_attr(
+                            self.out,
+                            "callout_title",
+                            None,
+                            Some("scribbly-callout-title"),
+                        );
+                        self.out.push('>');
                         self.out.push_str(label);
-                        self.out
-                            .push_str("</div><div class=\"scribbly-callout-body\">");
+                        self.out.push_str("</div><div");
+                        self.opts.push_class_attr(
+                            self.out,
+                            "callout_body",
+                            None,
+                            Some("scribbly-callout-body"),
+                        );
+                        self.out.push('>');
                     }
                 } else {
                     self.blockquote_stack.push(false);
-                    if self.is_semantic() {
-                        self.out.push_str("<blockquote>\n");
-                    } else {
-                        self.out
-                            .push_str("<blockquote class=\"scribbly-blockquote\">\n");
-                    }
+                    self.out.push_str("<blockquote");
+                    self.opts.push_class_attr(
+                        self.out,
+                        "blockquote",
+                        None,
+                        Some("scribbly-blockquote"),
+                    );
+                    self.out.push_str(">\n");
                 }
             }
             Tag::CodeBlock(kind) => {
@@ -824,57 +901,60 @@ impl<'a> RendererState<'a> {
             Tag::List(start_num) => match start_num {
                 None => {
                     self.list_stack.push(ListKind::Unordered);
-                    if self.is_semantic() {
-                        self.out.push_str("<ul>\n");
-                    } else {
-                        self.out
-                            .push_str("<ul class=\"scribbly-list scribbly-list-ul\">\n");
-                    }
+                    self.out.push_str("<ul");
+                    self.opts.push_class_attr(
+                        self.out,
+                        "list_ul",
+                        None,
+                        Some("scribbly-list scribbly-list-ul"),
+                    );
+                    self.out.push_str(">\n");
                 }
                 Some(1) => {
                     self.list_stack.push(ListKind::Ordered);
-                    if self.is_semantic() {
-                        self.out.push_str("<ol>\n");
-                    } else {
-                        self.out
-                            .push_str("<ol class=\"scribbly-list scribbly-list-ol\">\n");
-                    }
+                    self.out.push_str("<ol");
+                    self.opts.push_class_attr(
+                        self.out,
+                        "list_ol",
+                        None,
+                        Some("scribbly-list scribbly-list-ol"),
+                    );
+                    self.out.push_str(">\n");
                 }
                 Some(n) => {
                     self.list_stack.push(ListKind::Ordered);
                     self.out.push_str("<ol start=\"");
                     push_u64(self.out, *n);
-                    if self.is_semantic() {
-                        self.out.push_str("\">\n");
-                    } else {
-                        self.out
-                            .push_str("\" class=\"scribbly-list scribbly-list-ol\">\n");
-                    }
+                    self.out.push('"');
+                    self.opts.push_class_attr(
+                        self.out,
+                        "list_ol",
+                        None,
+                        Some("scribbly-list scribbly-list-ol"),
+                    );
+                    self.out.push_str(">\n");
                 }
             },
             Tag::Item => {
                 self.open_list_item(false, false);
             }
             Tag::Emphasis => {
-                if self.is_semantic() {
-                    self.out.push_str("<em>");
-                } else {
-                    self.out.push_str("<em class=\"scribbly-em\">");
-                }
+                self.out.push_str("<em");
+                self.opts
+                    .push_class_attr(self.out, "em", None, Some("scribbly-em"));
+                self.out.push('>');
             }
             Tag::Strong => {
-                if self.is_semantic() {
-                    self.out.push_str("<strong>");
-                } else {
-                    self.out.push_str("<strong class=\"scribbly-strong\">");
-                }
+                self.out.push_str("<strong");
+                self.opts
+                    .push_class_attr(self.out, "strong", None, Some("scribbly-strong"));
+                self.out.push('>');
             }
             Tag::Strikethrough => {
-                if self.is_semantic() {
-                    self.out.push_str("<del>");
-                } else {
-                    self.out.push_str("<del class=\"scribbly-del\">");
-                }
+                self.out.push_str("<del");
+                self.opts
+                    .push_class_attr(self.out, "del", None, Some("scribbly-del"));
+                self.out.push('>');
             }
             Tag::Link {
                 link_type,
@@ -900,11 +980,9 @@ impl<'a> RendererState<'a> {
                 if is_safe_url(effective_url) {
                     self.out.push_str("<a href=\"");
                     push_escaped_href(self.out, effective_url);
-                    if self.is_semantic() {
-                        self.out.push('"');
-                    } else {
-                        self.out.push_str("\" class=\"scribbly-link\"");
-                    }
+                    self.out.push('"');
+                    self.opts
+                        .push_class_attr(self.out, "link", None, Some("scribbly-link"));
                     if is_external_http_url(effective_url) {
                         self.out
                             .push_str(" target=\"_blank\" rel=\"noopener noreferrer\"");
@@ -935,11 +1013,21 @@ impl<'a> RendererState<'a> {
             }
             Tag::Table(alignments) => {
                 if self.is_semantic() {
-                    self.out.push_str("<table>\n");
+                    self.out.push_str("<table");
+                    self.opts.push_class_attr(self.out, "table", None, None);
+                    self.out.push_str(">\n");
                 } else {
-                    self.out.push_str(
-                        "<div class=\"scribbly-table-wrap\"><table class=\"scribbly-table\">",
+                    self.out.push_str("<div");
+                    self.opts.push_class_attr(
+                        self.out,
+                        "table_wrap",
+                        None,
+                        Some("scribbly-table-wrap"),
                     );
+                    self.out.push_str("><table");
+                    self.opts
+                        .push_class_attr(self.out, "table", None, Some("scribbly-table"));
+                    self.out.push('>');
                 }
                 self.table_stack.push(TableState {
                     alignments: alignments.clone(),
@@ -953,12 +1041,10 @@ impl<'a> RendererState<'a> {
                     ts.in_head = true;
                     ts.col_idx = 0;
                 }
-                if self.is_semantic() {
-                    self.out.push_str("<thead><tr>");
-                } else {
-                    self.out
-                        .push_str("<thead><tr class=\"scribbly-thead-row\">");
-                }
+                self.out.push_str("<thead><tr");
+                self.opts
+                    .push_class_attr(self.out, "thead_row", None, Some("scribbly-thead-row"));
+                self.out.push('>');
             }
             Tag::TableRow => {
                 if let Some(ts) = self.table_stack.last_mut() {
@@ -968,11 +1054,10 @@ impl<'a> RendererState<'a> {
                     }
                     ts.col_idx = 0;
                 }
-                if self.is_semantic() {
-                    self.out.push_str("<tr>");
-                } else {
-                    self.out.push_str("<tr class=\"scribbly-tr\">");
-                }
+                self.out.push_str("<tr");
+                self.opts
+                    .push_class_attr(self.out, "tr", None, Some("scribbly-tr"));
+                self.out.push('>');
             }
             Tag::TableCell => {
                 let (in_head, align) = if let Some(ts) = self.table_stack.last_mut() {
@@ -988,8 +1073,13 @@ impl<'a> RendererState<'a> {
                 };
 
                 if self.is_semantic() {
-                    let tag = if in_head { "<th" } else { "<td" };
+                    let (tag, slot) = if in_head {
+                        ("<th", "th")
+                    } else {
+                        ("<td", "td")
+                    };
                     self.out.push_str(tag);
+                    self.opts.push_class_attr(self.out, slot, None, None);
                     match align {
                         Alignment::Left => self.out.push_str(" align=\"left\">"),
                         Alignment::Center => self.out.push_str(" align=\"center\">"),
@@ -997,38 +1087,50 @@ impl<'a> RendererState<'a> {
                         Alignment::None => self.out.push('>'),
                     }
                 } else {
-                    let align_cls = match align {
-                        Alignment::Center => "scribbly-align-center",
-                        Alignment::Right => "scribbly-align-right",
-                        Alignment::Left | Alignment::None => "scribbly-align-left",
-                    };
-                    if in_head {
-                        self.out.push_str("<th class=\"scribbly-th ");
-                        self.out.push_str(align_cls);
-                        self.out.push_str("\">");
+                    let (tag, slot, default_cls) = if in_head {
+                        (
+                            "<th",
+                            "th",
+                            match align {
+                                Alignment::Center => "scribbly-th scribbly-align-center",
+                                Alignment::Right => "scribbly-th scribbly-align-right",
+                                Alignment::Left | Alignment::None => {
+                                    "scribbly-th scribbly-align-left"
+                                }
+                            },
+                        )
                     } else {
-                        self.out.push_str("<td class=\"scribbly-td ");
-                        self.out.push_str(align_cls);
-                        self.out.push_str("\">");
-                    }
+                        (
+                            "<td",
+                            "td",
+                            match align {
+                                Alignment::Center => "scribbly-td scribbly-align-center",
+                                Alignment::Right => "scribbly-td scribbly-align-right",
+                                Alignment::Left | Alignment::None => {
+                                    "scribbly-td scribbly-align-left"
+                                }
+                            },
+                        )
+                    };
+                    self.out.push_str(tag);
+                    self.opts
+                        .push_class_attr(self.out, slot, None, Some(default_cls));
+                    self.out.push('>');
                 }
             }
             Tag::FootnoteDefinition(name) => {
-                if self.is_semantic() {
-                    self.out
-                        .push_str("<div class=\"footnote-definition\" data-footnote=\"");
-                    push_escaped(self.out, name);
-                    self.out.push_str("\"><strong>[");
-                    push_escaped(self.out, name);
-                    self.out.push_str("]</strong> ");
-                } else {
-                    self.out
-                        .push_str("<div class=\"scribbly-footnote-def\" data-footnote=\"");
-                    push_escaped(self.out, name);
-                    self.out.push_str("\"><strong>[");
-                    push_escaped(self.out, name);
-                    self.out.push_str("]</strong> ");
-                }
+                self.out.push_str("<div");
+                self.opts.push_class_attr(
+                    self.out,
+                    "footnote_def",
+                    Some("footnote-definition"),
+                    Some("scribbly-footnote-def"),
+                );
+                self.out.push_str(" data-footnote=\"");
+                push_escaped(self.out, name);
+                self.out.push_str("\"><strong>[");
+                push_escaped(self.out, name);
+                self.out.push_str("]</strong> ");
             }
             Tag::MetadataBlock(_) => {
                 self.in_metadata = true;
@@ -1192,7 +1294,9 @@ impl<'a> RendererState<'a> {
             .unwrap_or_else(|| std::str::from_utf8(&css_stack[..css_len]).unwrap_or(""));
 
         if self.is_semantic() {
-            self.out.push_str("<pre><code");
+            self.out.push_str("<pre");
+            self.opts.push_class_attr(self.out, "code_pre", None, None);
+            self.out.push_str("><code");
             if !css_lang.is_empty() {
                 self.out.push_str(" class=\"language-");
                 self.out.push_str(css_lang);
@@ -1208,9 +1312,13 @@ impl<'a> RendererState<'a> {
             return;
         }
 
-        self.out.push_str(
-            "<div class=\"scribbly-code\">\n<div class=\"scribbly-code-header\"><span class=\"scribbly-code-lang\">",
-        );
+        self.out.push_str("<div");
+        self.opts
+            .push_class_attr(self.out, "code_block", None, Some("scribbly-code"));
+        self.out.push_str(">\n<div");
+        self.opts
+            .push_class_attr(self.out, "code_header", None, Some("scribbly-code-header"));
+        self.out.push_str("><span class=\"scribbly-code-lang\">");
         push_escaped(self.out, display_lang);
         self.out
             .push_str("</span><button type=\"button\" class=\"scribbly-copy-btn\" data-scribbly-copy=\"scribbly-code-");
@@ -1222,7 +1330,10 @@ impl<'a> RendererState<'a> {
             "<span class=\"scribbly-copy-label\">Copy</span></button></div>\n<pre id=\"scribbly-code-",
         );
         push_u64(self.out, block_id_num as u64);
-        self.out.push_str("\" class=\"scribbly-code-pre\"><code");
+        self.out.push('"');
+        self.opts
+            .push_class_attr(self.out, "code_pre", None, Some("scribbly-code-pre"));
+        self.out.push_str("><code");
         if !css_lang.is_empty() {
             self.out.push_str(" class=\"language-");
             self.out.push_str(css_lang);
@@ -1243,8 +1354,10 @@ impl<'a> RendererState<'a> {
         } else {
             alt.trim()
         };
-        self.out
-            .push_str("<figure class=\"scribbly-figure\"><a href=\"");
+        self.out.push_str("<figure");
+        self.opts
+            .push_class_attr(self.out, "figure", None, Some("scribbly-figure"));
+        self.out.push_str("><a href=\"");
         push_escaped_href(self.out, src);
         self.out
             .push_str("\" class=\"scribbly-image-link\" data-scribbly-lightbox-src=\"");
@@ -1261,8 +1374,10 @@ impl<'a> RendererState<'a> {
             push_escaped(self.out, title);
             self.out.push('"');
         }
-        self.out
-            .push_str(" loading=\"lazy\" class=\"scribbly-image\"></a></figure>\n");
+        self.out.push_str(" loading=\"lazy\"");
+        self.opts
+            .push_class_attr(self.out, "image", None, Some("scribbly-image"));
+        self.out.push_str("></a></figure>\n");
     }
 
     fn emit_image(&mut self) {
@@ -1284,7 +1399,9 @@ impl<'a> RendererState<'a> {
                     push_escaped(self.out, &self.active_image.title);
                     self.out.push('"');
                 }
-                self.out.push_str(" loading=\"lazy\">");
+                self.out.push_str(" loading=\"lazy\"");
+                self.opts.push_class_attr(self.out, "image", None, None);
+                self.out.push('>');
             } else {
                 let url = std::mem::take(&mut self.active_image.url);
                 let alt = std::mem::take(&mut self.active_image.alt);
@@ -1316,13 +1433,14 @@ impl<'a> RendererState<'a> {
                 push_escaped(self.out, &self.active_image.title);
                 self.out.push('"');
             }
-            if self.is_semantic() {
-                self.out.push_str(" loading=\"lazy\">");
-            } else {
-                self.out.push_str(
-                    " loading=\"lazy\" class=\"scribbly-image scribbly-image-external\">",
-                );
-            }
+            self.out.push_str(" loading=\"lazy\"");
+            self.opts.push_class_attr(
+                self.out,
+                "image",
+                None,
+                Some("scribbly-image scribbly-image-external"),
+            );
+            self.out.push('>');
             return;
         }
         if !self.active_image.alt.is_empty() {

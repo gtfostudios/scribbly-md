@@ -11,14 +11,23 @@
 //! - Memory returned by C-ABI functions MUST be freed via `scribbly_md_free(ptr, len)`.
 //! - Raw HTML in Markdown is always escaped; URLs are strictly allowlisted.
 
+#[forbid(unsafe_code)]
 mod embeds;
+#[forbid(unsafe_code)]
 mod emoji;
+#[forbid(unsafe_code)]
 mod escape;
+#[forbid(unsafe_code)]
 mod extract;
+#[forbid(unsafe_code)]
 mod highlight;
+#[forbid(unsafe_code)]
 mod inline;
+#[forbid(unsafe_code)]
 mod normalize;
+#[forbid(unsafe_code)]
 mod renderer;
+mod simd;
 
 use std::collections::HashMap;
 use std::os::raw::c_char;

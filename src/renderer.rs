@@ -11,10 +11,7 @@
 //! - All raw HTML events are escaped (`push_escaped`); URLs follow strict allowlist.
 
 use std::collections::{HashMap, VecDeque};
-use std::fmt::Write as _;
 use std::io::{self, Write as IoWrite};
-
-use memchr::memchr;
 
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options,
@@ -28,14 +25,33 @@ use crate::escape::{
 };
 use crate::extract::slugify_heading;
 use crate::highlight::push_highlighted;
-use crate::inline::{push_inline_text, spoiler_tags};
+use crate::inline::{push_inline_text, spoiler_tags, DocInlineHints};
+use crate::simd::{find_subslice, scan_byte};
 use crate::{OutputStyle, RenderOptions};
 
 const SVG_COPY: &str = "<svg class=\"copy-icon w-3.5 h-3.5\" aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\"><rect x=\"9\" y=\"9\" width=\"13\" height=\"13\" rx=\"2\" ry=\"2\"/><path d=\"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1\"/></svg>";
 const SVG_CHECK_COPY: &str = "<svg class=\"check-icon w-3.5 h-3.5 text-accent hidden\" aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3\"><polyline points=\"20 6 9 17 4 12\"/></svg>";
 
-#[derive(Debug)]
+#[inline]
+fn push_u64(out: &mut String, mut n: u64) {
+    let mut buf = [0u8; 20];
+    let mut pos = 20usize;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
+        out.push_str(s);
+    }
+}
+
+#[derive(Debug, Default)]
 struct ActiveImage {
+    active: bool,
     url: String,
     alt: String,
     title: String,
@@ -50,8 +66,9 @@ struct TableState {
     col_idx: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct CodeBlockState {
+    active: bool,
     lang: String,
     code: String,
 }
@@ -70,8 +87,8 @@ struct ListItemState {
     in_suppressed_para: bool,
 }
 
-/// Streaming iterator adapter that coalesces consecutive `Event::Text` events with O(1) memory
-/// and supports tiny bounded lookahead (for `TaskListMarker` peeking after `Start(Item)`).
+/// Streaming iterator adapter with tiny bounded lookahead (for `TaskListMarker` peeking)
+/// and on-demand `Event::Text` coalescing (zero-alloc on the direct streaming fast path).
 struct EventStream<'a> {
     parser: Parser<'a>,
     pending: Option<Event<'a>>,
@@ -89,43 +106,65 @@ impl<'a> EventStream<'a> {
         }
     }
 
-    fn pull_coalesced(&mut self) -> Option<Event<'a>> {
-        let first = match self.pending.take() {
-            Some(ev) => ev,
+    #[inline]
+    fn pull_raw(&mut self) -> Option<Event<'a>> {
+        if let Some(ev) = self.pending.take() {
+            return Some(ev);
+        }
+        if self.eof {
+            return None;
+        }
+        match self.parser.next() {
+            Some(ev) => Some(ev),
             None => {
-                if self.eof {
-                    return None;
-                }
-                match self.parser.next() {
-                    Some(ev) => ev,
-                    None => {
-                        self.eof = true;
-                        return None;
-                    }
+                self.eof = true;
+                None
+            }
+        }
+    }
+
+    #[inline]
+    fn next_raw(&mut self) -> Option<Event<'a>> {
+        if let Some(ev) = self.lookahead.pop_front() {
+            return Some(ev);
+        }
+        self.pull_raw()
+    }
+
+    /// Consume the next event only if it is `Event::Text`, otherwise keep it queued.
+    #[inline]
+    fn take_if_text(&mut self) -> Option<CowStr<'a>> {
+        if let Some(front) = self.lookahead.front() {
+            if matches!(front, Event::Text(_)) {
+                if let Some(Event::Text(t)) = self.lookahead.pop_front() {
+                    return Some(t);
                 }
             }
-        };
+            return None;
+        }
+        match self.pull_raw() {
+            Some(Event::Text(t)) => Some(t),
+            Some(other) => {
+                self.pending = Some(other);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Pull next event with adjacent `Event::Text` merged into one `Event::Text` (used only when
+    /// buffering a paragraph or heading).
+    fn next_coalesced(&mut self) -> Option<Event<'a>> {
+        let first = self.next_raw()?;
         if let Event::Text(mut text) = first {
             let mut merged: Option<String> = None;
-            loop {
-                match self.parser.next() {
-                    Some(Event::Text(next_t)) => {
-                        let buf = merged.get_or_insert_with(|| {
-                            let mut s = String::with_capacity(text.len() + next_t.len());
-                            s.push_str(&text);
-                            s
-                        });
-                        buf.push_str(&next_t);
-                    }
-                    Some(other) => {
-                        self.pending = Some(other);
-                        break;
-                    }
-                    None => {
-                        self.eof = true;
-                        break;
-                    }
-                }
+            while let Some(next_t) = self.take_if_text() {
+                let buf = merged.get_or_insert_with(|| {
+                    let mut s = String::with_capacity(text.len() + next_t.len());
+                    s.push_str(&text);
+                    s
+                });
+                buf.push_str(&next_t);
             }
             if let Some(buf) = merged {
                 text = CowStr::Boxed(buf.into_boxed_str());
@@ -136,16 +175,9 @@ impl<'a> EventStream<'a> {
         }
     }
 
-    fn next_event(&mut self) -> Option<Event<'a>> {
-        if let Some(ev) = self.lookahead.pop_front() {
-            return Some(ev);
-        }
-        self.pull_coalesced()
-    }
-
     fn ensure_lookahead(&mut self, count: usize) {
         while self.lookahead.len() < count {
-            if let Some(ev) = self.pull_coalesced() {
+            if let Some(ev) = self.pull_raw() {
                 self.lookahead.push_back(ev);
             } else {
                 break;
@@ -228,19 +260,29 @@ fn render_internal<W: IoWrite>(
         cmark_opts |= Options::ENABLE_SUBSCRIPT | Options::ENABLE_SUPERSCRIPT;
     }
 
+    // Document-level SIMD pre-scan: prove which inline features are absent across the whole doc
+    // so we skip per-paragraph buffering and redundant trigger scans on the common fast path.
+    let hints = DocInlineHints::scan(src, opts);
+    let any_inline_ext =
+        hints.has_spoilers || hints.has_colon || hints.has_mentions || hints.has_wikilinks;
+    let may_standalone_para = opts.auto_embeds
+        || (opts.allow_local_images && opts.output_style != OutputStyle::Semantic);
+
     let mut stream = EventStream::new(Parser::new_ext(src, cmark_opts));
-    let mut para_buf: Vec<Event<'_>> = Vec::with_capacity(16);
-    let mut heading_buf: Vec<Event<'_>> = Vec::with_capacity(8);
+    let mut para_buf: Vec<Event<'_>> = Vec::new();
+    let mut heading_buf: Vec<Event<'_>> = Vec::new();
     let mut plain_heading = String::with_capacity(64);
+    let mut text_scratch = String::new();
 
     let mut state = RendererState {
         out,
         opts,
+        hints,
         code_block_idx: 0,
-        code_block: None,
+        code_block: CodeBlockState::default(),
         in_metadata: false,
         link_stack: Vec::new(),
-        active_image: None,
+        active_image: ActiveImage::default(),
         table_stack: Vec::new(),
         list_stack: Vec::new(),
         item_stack: Vec::new(),
@@ -249,8 +291,9 @@ fn render_internal<W: IoWrite>(
         spoiler_open: false,
     };
 
-    // Stream document with O(paragraph) working memory.
-    while let Some(ev) = stream.next_event() {
+    // Stream document with O(1) working memory on the common fast path (O(paragraph) only when
+    // spoilers or standalone embeds require paragraph lookahead).
+    while let Some(ev) = stream.next_raw() {
         // Flush bounded output buffer to streaming sink when >= 32 KiB
         if let Some(ref mut w) = sink {
             if state.out.len() >= 32_768 {
@@ -259,76 +302,123 @@ fn render_internal<W: IoWrite>(
             }
         }
 
-        // 0. Buffer a single Heading (reusing `heading_buf` and `plain_heading`) to emit
-        //    deterministic `id="..."` anchor slugs matching `extract_toc()`.
-        if state.code_block.is_none() {
-            if let Event::Start(Tag::Heading { level, .. }) = ev {
-                heading_buf.clear();
-                plain_heading.clear();
-                while let Some(inner_ev) = stream.next_event() {
-                    if matches!(inner_ev, Event::End(TagEnd::Heading(_))) {
-                        break;
+        // Fast-path direct Event::Text coalescing into reusable `text_scratch` (0 heap allocs)
+        if !state.in_metadata && !state.code_block.active && !state.active_image.active {
+            if let Event::Text(first) = ev {
+                if !any_inline_ext {
+                    push_escaped_text(state.out, &first);
+                } else if let Some(second) = stream.take_if_text() {
+                    text_scratch.clear();
+                    text_scratch.push_str(&first);
+                    text_scratch.push_str(&second);
+                    while let Some(more) = stream.take_if_text() {
+                        text_scratch.push_str(&more);
                     }
-                    match &inner_ev {
-                        Event::Text(t) | Event::Code(t) => plain_heading.push_str(t),
-                        Event::SoftBreak | Event::HardBreak => plain_heading.push(' '),
-                        _ => {}
-                    }
-                    heading_buf.push(inner_ev);
-                }
-
-                let trimmed_heading = plain_heading.trim();
-                let slug = if state.opts.heading_ids && !trimmed_heading.is_empty() {
-                    Some(slugify_heading(
-                        trimmed_heading,
-                        &mut state.seen_heading_slugs,
-                    ))
+                    let in_link = !state.link_stack.is_empty();
+                    push_inline_text(
+                        state.out,
+                        &text_scratch,
+                        state.opts,
+                        state.hints,
+                        in_link,
+                        &mut state.spoiler_open,
+                        false,
+                    );
                 } else {
-                    None
-                };
-                state.open_heading(level, slug.as_deref());
-                state.render_inline_slice(&heading_buf);
-                state.end_tag(&TagEnd::Heading(level));
+                    let in_link = !state.link_stack.is_empty();
+                    push_inline_text(
+                        state.out,
+                        &first,
+                        state.opts,
+                        state.hints,
+                        in_link,
+                        &mut state.spoiler_open,
+                        false,
+                    );
+                }
                 continue;
             }
         }
 
-        // 1. Buffer a single Paragraph (reusing `para_buf`) to handle:
-        //    - Standalone YouTube/X/attachment paragraphs (outside tables/lists)
-        //    - Cross-event `||**bold** spoiler||` pairing within any paragraph
-        if state.code_block.is_none() && matches!(ev, Event::Start(Tag::Paragraph)) {
-            para_buf.clear();
-            let mut depth = 1usize;
-            while let Some(inner_ev) = stream.next_event() {
-                match &inner_ev {
-                    Event::Start(Tag::Paragraph) => depth += 1,
-                    Event::End(TagEnd::Paragraph) => {
-                        depth -= 1;
-                        if depth == 0 {
+        // 0. Buffer a single Heading (reusing `heading_buf` and `plain_heading`) to emit
+        //    deterministic `id="..."` anchor slugs matching `extract_toc()`.
+        if !state.code_block.active && !state.in_metadata {
+            if let Event::Start(Tag::Heading { level, .. }) = ev {
+                if state.opts.heading_ids {
+                    heading_buf.clear();
+                    plain_heading.clear();
+                    while let Some(inner_ev) = if any_inline_ext {
+                        stream.next_coalesced()
+                    } else {
+                        stream.next_raw()
+                    } {
+                        if matches!(inner_ev, Event::End(TagEnd::Heading(_))) {
                             break;
                         }
+                        match &inner_ev {
+                            Event::Text(t) | Event::Code(t) => plain_heading.push_str(t),
+                            Event::SoftBreak | Event::HardBreak => plain_heading.push(' '),
+                            _ => {}
+                        }
+                        heading_buf.push(inner_ev);
                     }
-                    _ => {}
-                }
-                para_buf.push(inner_ev);
-            }
 
-            let can_standalone = state.table_stack.is_empty()
+                    let trimmed_heading = plain_heading.trim();
+                    let slug = if !trimmed_heading.is_empty() {
+                        Some(slugify_heading(
+                            trimmed_heading,
+                            &mut state.seen_heading_slugs,
+                        ))
+                    } else {
+                        None
+                    };
+                    state.open_heading(level, slug.as_deref());
+                    state.render_inline_slice(&heading_buf);
+                    state.end_tag(&TagEnd::Heading(level));
+                    continue;
+                }
+            }
+        }
+
+        // 1. Buffer a single Paragraph ONLY when needed for:
+        //    - Standalone YouTube/X/local-image paragraphs (top-level only)
+        //    - Cross-event `||**bold** spoiler||` pairing (only when doc contains `||`)
+        if !state.code_block.active && !state.in_metadata && matches!(ev, Event::Start(Tag::Paragraph)) {
+            let can_standalone = may_standalone_para
+                && state.table_stack.is_empty()
                 && state.item_stack.is_empty()
                 && state.blockquote_stack.is_empty();
-            if can_standalone && state.try_render_standalone_paragraph(&para_buf) {
+            if can_standalone || state.hints.has_spoilers {
+                para_buf.clear();
+                let mut depth = 1usize;
+                while let Some(inner_ev) = stream.next_coalesced() {
+                    match &inner_ev {
+                        Event::Start(Tag::Paragraph) => depth += 1,
+                        Event::End(TagEnd::Paragraph) => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    para_buf.push(inner_ev);
+                }
+
+                if can_standalone && state.try_render_standalone_paragraph(&para_buf) {
+                    continue;
+                }
+
+                state.start_tag(&Tag::Paragraph);
+                state.render_inline_slice(&para_buf);
+                state.close_dangling_spoiler();
+                state.end_tag(&TagEnd::Paragraph);
                 continue;
             }
-
-            state.start_tag(&Tag::Paragraph);
-            state.render_inline_slice(&para_buf);
-            state.close_dangling_spoiler();
-            state.end_tag(&TagEnd::Paragraph);
-            continue;
         }
 
         // 2. Peek 1–2 events after Start(Tag::Item) for GFM TaskListMarker
-        if state.code_block.is_none() && matches!(ev, Event::Start(Tag::Item)) {
+        if !state.code_block.active && !state.in_metadata && matches!(ev, Event::Start(Tag::Item)) {
             let task_info = match stream.peek(0) {
                 Some(Event::TaskListMarker(checked)) => Some((*checked, 0usize)),
                 Some(Event::Start(Tag::Paragraph)) => match stream.peek(1) {
@@ -358,11 +448,12 @@ fn render_internal<W: IoWrite>(
 struct RendererState<'a> {
     out: &'a mut String,
     opts: &'a RenderOptions,
+    hints: DocInlineHints,
     code_block_idx: usize,
-    code_block: Option<CodeBlockState>,
+    code_block: CodeBlockState,
     in_metadata: bool,
     link_stack: Vec<bool>, // true = opened <a>, false = unsafe link suppressed
-    active_image: Option<ActiveImage>,
+    active_image: ActiveImage,
     table_stack: Vec<TableState>,
     list_stack: Vec<ListKind>,
     item_stack: Vec<ListItemState>,
@@ -406,9 +497,9 @@ impl<'a> RendererState<'a> {
     /// Render a buffered inline event slice (such as a paragraph) with cross-event `||spoiler||` awareness.
     /// Pre-computes the last event containing `||` in one reverse pass so complexity stays strictly O(n).
     fn render_inline_slice(&mut self, slice: &[Event<'_>]) {
-        let last_spoiler_ev_idx = if self.opts.spoilers {
+        let last_spoiler_ev_idx = if self.hints.has_spoilers {
             slice.iter().rposition(|ev| match ev {
-                Event::Text(t) => t.contains("||"),
+                Event::Text(t) => find_subslice(t.as_bytes(), b"||").is_some(),
                 _ => false,
             })
         } else {
@@ -580,27 +671,27 @@ impl<'a> RendererState<'a> {
             return;
         }
 
-        // Inside fenced/indented code block: accumulate raw code bytes verbatim
-        if let Some(cb) = self.code_block.as_mut() {
+        // Inside fenced/indented code block: accumulate raw code bytes verbatim into reusable buffer
+        if self.code_block.active {
             match event {
-                Event::Text(t) => cb.code.push_str(t),
+                Event::Text(t) => self.code_block.code.push_str(t),
                 Event::End(TagEnd::CodeBlock) => {
-                    let finished = self.code_block.take().expect("checked Some");
-                    self.emit_code_block(&finished);
+                    self.code_block.active = false;
+                    self.emit_code_block();
                 }
                 _ => {}
             }
             return;
         }
 
-        // Inside an active image: collect alt text until End(Image)
-        if let Some(img) = self.active_image.as_mut() {
+        // Inside an active image: collect alt text until End(Image) into reusable buffer
+        if self.active_image.active {
             match event {
-                Event::Text(t) | Event::Code(t) => img.alt.push_str(t),
-                Event::SoftBreak | Event::HardBreak => img.alt.push(' '),
+                Event::Text(t) | Event::Code(t) => self.active_image.alt.push_str(t),
+                Event::SoftBreak | Event::HardBreak => self.active_image.alt.push(' '),
                 Event::End(TagEnd::Image) => {
-                    let finished = self.active_image.take().expect("checked Some");
-                    self.emit_image(&finished);
+                    self.active_image.active = false;
+                    self.emit_image();
                 }
                 _ => {}
             }
@@ -616,6 +707,7 @@ impl<'a> RendererState<'a> {
                     self.out,
                     txt,
                     self.opts,
+                    self.hints,
                     in_link,
                     &mut self.spoiler_open,
                     has_later_spoiler_delim,
@@ -737,16 +829,14 @@ impl<'a> RendererState<'a> {
                 }
             }
             Tag::CodeBlock(kind) => {
-                let lang = match kind {
-                    CodeBlockKind::Fenced(info) => {
-                        info.split_whitespace().next().unwrap_or("").to_string()
+                self.code_block.lang.clear();
+                self.code_block.code.clear();
+                if let CodeBlockKind::Fenced(info) = kind {
+                    if let Some(lang) = info.split_whitespace().next() {
+                        self.code_block.lang.push_str(lang);
                     }
-                    CodeBlockKind::Indented => String::new(),
-                };
-                self.code_block = Some(CodeBlockState {
-                    lang,
-                    code: String::new(),
-                });
+                }
+                self.code_block.active = true;
             }
             Tag::List(start_num) => match start_num {
                 None => {
@@ -772,7 +862,7 @@ impl<'a> RendererState<'a> {
                 Some(n) => {
                     self.list_stack.push(ListKind::Ordered);
                     self.out.push_str("<ol start=\"");
-                    let _ = write!(self.out, "{n}");
+                    push_u64(self.out, *n);
                     if self.is_semantic() {
                         self.out.push_str("\">\n");
                     } else {
@@ -857,15 +947,15 @@ impl<'a> RendererState<'a> {
             Tag::Image {
                 dest_url, title, ..
             } => {
-                let raw_url = dest_url.trim().to_string();
-                let is_local_image = self.opts.allow_local_images
-                    && is_safe_local_image_url(&raw_url, &self.opts.local_image_prefixes);
-                self.active_image = Some(ActiveImage {
-                    url: raw_url,
-                    alt: String::new(),
-                    title: title.to_string(),
-                    is_local_image,
-                });
+                let raw_url = dest_url.trim();
+                self.active_image.url.clear();
+                self.active_image.url.push_str(raw_url);
+                self.active_image.alt.clear();
+                self.active_image.title.clear();
+                self.active_image.title.push_str(title);
+                self.active_image.is_local_image = self.opts.allow_local_images
+                    && is_safe_local_image_url(raw_url, &self.opts.local_image_prefixes);
+                self.active_image.active = true;
             }
             Tag::Table(alignments) => {
                 if self.is_semantic() {
@@ -1090,11 +1180,15 @@ impl<'a> RendererState<'a> {
         }
     }
 
-    fn emit_code_block(&mut self, cb: &CodeBlockState) {
-        let lang_lower = cb.lang.to_ascii_lowercase();
-        let code_trimmed = cb.code.strip_suffix('\n').unwrap_or(&cb.code);
+    fn emit_code_block(&mut self) {
+        let lang = self.code_block.lang.as_str();
+        let code_trimmed = self
+            .code_block
+            .code
+            .strip_suffix('\n')
+            .unwrap_or(&self.code_block.code);
 
-        if lang_lower == "mermaid" {
+        if lang.eq_ignore_ascii_case("mermaid") {
             self.out.push_str("<pre class=\"mermaid\">");
             push_escaped(self.out, code_trimmed);
             self.out.push_str("</pre>\n");
@@ -1104,31 +1198,40 @@ impl<'a> RendererState<'a> {
         let block_id_num = self.code_block_idx;
         self.code_block_idx += 1;
 
-        let display_lang = if cb.lang.is_empty() {
-            "code"
-        } else {
-            cb.lang.as_str()
-        };
+        let display_lang = if lang.is_empty() { "code" } else { lang };
 
-        let css_lang: String = match lang_lower.as_str() {
-            "c++" => "cpp".to_string(),
-            "c#" => "csharp".to_string(),
-            other => other
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                .collect(),
+        // Stack-fold sanitized CSS language class (`0` heap allocations for all languages <= 32B).
+        let mut css_stack = [0u8; 32];
+        let mut css_len = 0usize;
+        let css_override: Option<&str> = if lang.eq_ignore_ascii_case("c++") {
+            Some("cpp")
+        } else if lang.eq_ignore_ascii_case("c#") {
+            Some("csharp")
+        } else {
+            for &b in lang.as_bytes() {
+                if (b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    && css_len < css_stack.len()
+                {
+                    css_stack[css_len] = b.to_ascii_lowercase();
+                    css_len += 1;
+                }
+            }
+            None
         };
+        let css_lang = css_override.unwrap_or_else(|| {
+            std::str::from_utf8(&css_stack[..css_len]).unwrap_or("")
+        });
 
         if self.is_semantic() {
             self.out.push_str("<pre><code");
             if !css_lang.is_empty() {
                 self.out.push_str(" class=\"language-");
-                self.out.push_str(&css_lang);
+                self.out.push_str(css_lang);
                 self.out.push('"');
             }
             self.out.push('>');
-            if self.opts.syntax_highlight && !cb.lang.is_empty() {
-                push_highlighted(self.out, &cb.lang, code_trimmed);
+            if self.opts.syntax_highlight && !lang.is_empty() {
+                push_highlighted(self.out, lang, code_trimmed);
             } else {
                 push_escaped_text(self.out, code_trimmed);
             }
@@ -1142,7 +1245,7 @@ impl<'a> RendererState<'a> {
         push_escaped(self.out, display_lang);
         self.out
             .push_str("</span><button type=\"button\" data-copy-target=\"code-block-");
-        let _ = write!(self.out, "{block_id_num}");
+        push_u64(self.out, block_id_num as u64);
         self.out.push_str(
             "\" class=\"flex items-center gap-1 hover:text-text-primary transition-all text-xs font-semibold cursor-pointer\">",
         );
@@ -1151,17 +1254,17 @@ impl<'a> RendererState<'a> {
         self.out.push_str(
             "<span class=\"copy-label\">Copy</span></button></div>\n<pre id=\"code-block-",
         );
-        let _ = write!(self.out, "{block_id_num}");
+        push_u64(self.out, block_id_num as u64);
         self.out
             .push_str("\" class=\"p-4 overflow-x-auto text-text-primary\"><code");
         if !css_lang.is_empty() {
             self.out.push_str(" class=\"language-");
-            self.out.push_str(&css_lang);
+            self.out.push_str(css_lang);
             self.out.push('"');
         }
         self.out.push('>');
-        if self.opts.syntax_highlight && !cb.lang.is_empty() {
-            push_highlighted(self.out, &cb.lang, code_trimmed);
+        if self.opts.syntax_highlight && !lang.is_empty() {
+            push_highlighted(self.out, lang, code_trimmed);
         } else {
             push_escaped(self.out, code_trimmed);
         }
@@ -1197,47 +1300,55 @@ impl<'a> RendererState<'a> {
         );
     }
 
-    fn emit_image(&mut self, img: &ActiveImage) {
-        if img.is_local_image {
+    fn emit_image(&mut self) {
+        if self.active_image.is_local_image {
             if self.is_semantic() {
-                let alt_text = if img.alt.trim().is_empty() {
+                let alt_trimmed = self.active_image.alt.trim();
+                let alt_text = if alt_trimmed.is_empty() {
                     "Image"
                 } else {
-                    img.alt.trim()
+                    alt_trimmed
                 };
                 self.out.push_str("<img src=\"");
-                push_escaped_href(self.out, &img.url);
+                push_escaped_href(self.out, &self.active_image.url);
                 self.out.push_str("\" alt=\"");
                 push_escaped(self.out, alt_text);
                 self.out.push('"');
-                if !img.title.is_empty() {
+                if !self.active_image.title.is_empty() {
                     self.out.push_str(" title=\"");
-                    push_escaped(self.out, &img.title);
+                    push_escaped(self.out, &self.active_image.title);
                     self.out.push('"');
                 }
                 self.out.push_str(" loading=\"lazy\">");
             } else {
-                self.push_local_image_figure(&img.url, &img.alt, &img.title);
+                let url = std::mem::take(&mut self.active_image.url);
+                let alt = std::mem::take(&mut self.active_image.alt);
+                let title = std::mem::take(&mut self.active_image.title);
+                self.push_local_image_figure(&url, &alt, &title);
+                self.active_image.url = url;
+                self.active_image.alt = alt;
+                self.active_image.title = title;
             }
             return;
         }
         if self.opts.allow_external_images
-            && is_safe_url(&img.url)
-            && is_allowed_image_host(&img.url, &self.opts.image_host_allowlist)
+            && is_safe_url(&self.active_image.url)
+            && is_allowed_image_host(&self.active_image.url, &self.opts.image_host_allowlist)
         {
-            let alt_text = if img.alt.trim().is_empty() {
+            let alt_trimmed = self.active_image.alt.trim();
+            let alt_text = if alt_trimmed.is_empty() {
                 "Image"
             } else {
-                img.alt.trim()
+                alt_trimmed
             };
             self.out.push_str("<img src=\"");
-            push_escaped_href(self.out, &img.url);
+            push_escaped_href(self.out, &self.active_image.url);
             self.out.push_str("\" alt=\"");
             push_escaped(self.out, alt_text);
             self.out.push('"');
-            if !img.title.is_empty() {
+            if !self.active_image.title.is_empty() {
                 self.out.push_str(" title=\"");
-                push_escaped(self.out, &img.title);
+                push_escaped(self.out, &self.active_image.title);
                 self.out.push('"');
             }
             if self.is_semantic() {
@@ -1249,8 +1360,8 @@ impl<'a> RendererState<'a> {
             }
             return;
         }
-        if !img.alt.is_empty() {
-            push_escaped(self.out, &img.alt);
+        if !self.active_image.alt.is_empty() {
+            push_escaped(self.out, &self.active_image.alt);
         }
     }
 }
@@ -1273,7 +1384,7 @@ fn is_gfm_table_sep_line(line: &str) -> bool {
 /// contains an unescaped `|` inside a backtick code span.
 fn normalize_table_code_pipes(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
-    if memchr(b'|', bytes).is_none() || memchr(b'`', bytes).is_none() {
+    if scan_byte(bytes, b'|', 0) >= bytes.len() || scan_byte(bytes, b'`', 0) >= bytes.len() {
         return None;
     }
 
@@ -1307,30 +1418,31 @@ fn normalize_table_code_pipes(input: &str) -> Option<String> {
             }
         }
 
-        let has_pipe = !in_fence && !is_fence_delim && memchr(b'|', raw_line.as_bytes()).is_some();
+        let has_pipe =
+            !in_fence && !is_fence_delim && scan_byte(raw_line.as_bytes(), b'|', 0) < raw_line.len();
 
         // Check if this line is a GFM table separator row confirming `prev_line` as a table header.
-        let started_table = if !in_table && has_pipe && is_gfm_table_sep_line(raw_line) {
-            if let Some((prev_str, prev_off, prev_pipe)) = prev_line {
-                if prev_pipe {
-                    in_table = true;
-                    // Back-patch the header line if it contained unescaped `|` inside backticks.
-                    if let Some(fixed_header) = escape_code_pipes_in_line(prev_str) {
-                        let buf = out.get_or_insert_with(|| {
-                            let mut s = String::with_capacity(input.len() + 32);
-                            s.push_str(&input[..prev_off]);
-                            s
-                        });
-                        // If `out` already copied `prev_str`, rewind before pushing `fixed_header`.
-                        if buf.len() > prev_off && buf.ends_with(prev_str) {
-                            buf.truncate(buf.len() - prev_str.len());
-                        }
-                        buf.push_str(&fixed_header);
+        let started_table = if !in_table
+            && has_pipe
+            && prev_line.is_some_and(|(_, _, pp)| pp)
+            && is_gfm_table_sep_line(raw_line)
+        {
+            if let Some((prev_str, prev_off, _)) = prev_line {
+                in_table = true;
+                // Back-patch the header line if it contained unescaped `|` inside backticks.
+                if let Some(fixed_header) = escape_code_pipes_in_line(prev_str) {
+                    let buf = out.get_or_insert_with(|| {
+                        let mut s = String::with_capacity(input.len() + 32);
+                        s.push_str(&input[..prev_off]);
+                        s
+                    });
+                    // If `out` already copied `prev_str`, rewind before pushing `fixed_header`.
+                    if buf.len() > prev_off && buf.ends_with(prev_str) {
+                        buf.truncate(buf.len() - prev_str.len());
                     }
-                    true
-                } else {
-                    false
+                    buf.push_str(&fixed_header);
                 }
+                true
             } else {
                 false
             }
@@ -1369,7 +1481,9 @@ fn normalize_table_code_pipes(input: &str) -> Option<String> {
 /// If `raw_line` contains an unescaped `|` inside inline backticks, return the escaped line.
 fn escape_code_pipes_in_line(raw_line: &str) -> Option<String> {
     let lb = raw_line.as_bytes();
-    memchr(b'`', lb)?;
+    if scan_byte(lb, b'`', 0) >= lb.len() {
+        return None;
+    }
     let mut i = 0usize;
     let mut in_code = false;
     let mut tick_run = 0usize;

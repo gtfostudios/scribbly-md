@@ -11,6 +11,7 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
 
 use crate::emoji::lookup_shortcode;
+use crate::simd::{count_utf8_chars, scan_any2, scan_any3};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Frontmatter {
@@ -81,7 +82,14 @@ fn fnv1a_64_hex(data: &[u8]) -> String {
         hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    format!("{hash:016x}")
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 16];
+    let mut v = hash;
+    for i in (0..16).rev() {
+        buf[i] = HEX[(v & 0xF) as usize];
+        v >>= 4;
+    }
+    std::str::from_utf8(&buf).unwrap_or("").to_string()
 }
 
 /// Generate a GitHub-style deterministic, deduplicated HTML anchor slug for heading text.
@@ -119,6 +127,82 @@ pub fn slugify_heading(text: &str, seen: &mut HashMap<String, usize>) -> String 
     }
 }
 
+/// Streaming single-pass whitespace-collapsing writer for `extract_plain_text`.
+/// Eliminates the second full-document `String` allocation and char-by-char pass.
+struct PlainWriter {
+    out: String,
+    nl_run: u8,
+    prev_space: bool,
+}
+
+impl PlainWriter {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            out: String::with_capacity(cap),
+            nl_run: 0,
+            prev_space: false,
+        }
+    }
+
+    #[inline]
+    fn push_space(&mut self) {
+        if !self.prev_space && !self.out.is_empty() && !self.out.ends_with('\n') {
+            self.out.push(' ');
+            self.prev_space = true;
+        }
+    }
+
+    #[inline]
+    fn push_newline(&mut self) {
+        while self.out.ends_with(' ') {
+            self.out.pop();
+        }
+        if self.nl_run < 2 && !self.out.is_empty() {
+            self.out.push('\n');
+            self.nl_run += 1;
+        }
+        self.prev_space = false;
+    }
+
+    #[inline]
+    fn push_non_ws(&mut self, s: &str) {
+        if !s.is_empty() {
+            self.out.push_str(s);
+            self.nl_run = 0;
+            self.prev_space = false;
+        }
+    }
+
+    /// Bulk-copy non-whitespace runs via SIMD `scan_any3(' ', '\t', '\n')` while collapsing spaces/newlines.
+    #[inline]
+    fn push_str_collapsed(&mut self, s: &str) {
+        let bytes = s.as_bytes();
+        let len = bytes.len();
+        let mut i = 0usize;
+        while i < len {
+            let ws = scan_any3(bytes, b' ', b'\t', b'\n', i);
+            if ws > i {
+                self.push_non_ws(&s[i..ws]);
+            }
+            if ws >= len {
+                break;
+            }
+            if bytes[ws] == b'\n' {
+                self.push_newline();
+            } else {
+                self.push_space();
+            }
+            i = ws + 1;
+        }
+    }
+
+    fn finish(mut self) -> String {
+        let trimmed_len = self.out.trim_end().len();
+        self.out.truncate(trimmed_len);
+        self.out
+    }
+}
+
 /// Convert Markdown into clean, readable plain text for TTS and full-text search indexes.
 /// Strips Markdown syntax, frontmatter, raw HTML, URLs, and fenced code blocks while preserving
 /// prose, link labels, spoiler contents, and `:emoji:` Unicode characters.
@@ -135,7 +219,7 @@ pub fn extract_plain_text(input: &str) -> String {
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
 
-    let mut out = String::with_capacity(input.len());
+    let mut writer = PlainWriter::with_capacity(input.len());
     let mut in_code_block = false;
     let mut in_image = false;
     let mut in_metadata = false;
@@ -176,20 +260,19 @@ pub fn extract_plain_text(input: &str) -> String {
             }
             Event::Start(Tag::TableCell) => {
                 if !first_cell_in_row {
-                    out.push_str(", ");
+                    writer.push_non_ws(",");
+                    writer.push_space();
                 }
                 first_cell_in_row = false;
             }
             Event::Text(txt) => {
-                push_clean_plain_segment(&mut out, &txt);
+                push_clean_plain_segment(&mut writer, &txt);
             }
             Event::Code(code) => {
-                out.push_str(&code);
+                writer.push_str_collapsed(&code);
             }
             Event::SoftBreak | Event::HardBreak => {
-                if !out.ends_with([' ', '\n']) {
-                    out.push(' ');
-                }
+                writer.push_space();
             }
             Event::End(
                 TagEnd::Paragraph
@@ -199,23 +282,16 @@ pub fn extract_plain_text(input: &str) -> String {
                 | TagEnd::TableRow
                 | TagEnd::TableHead,
             ) => {
-                while out.ends_with(' ') {
-                    out.pop();
-                }
-                if !out.is_empty() && !out.ends_with("\n\n") {
-                    if !out.ends_with('\n') {
-                        out.push('\n');
-                    }
-                    if matches!(ev, Event::End(TagEnd::Paragraph | TagEnd::Heading(_))) {
-                        out.push('\n');
-                    }
+                writer.push_newline();
+                if matches!(ev, Event::End(TagEnd::Paragraph | TagEnd::Heading(_))) {
+                    writer.push_newline();
                 }
             }
             _ => {}
         }
     }
 
-    collapse_plain_whitespace(&out)
+    writer.finish()
 }
 
 /// Extract deterministic heading outline (`TocEntry`) matching `renderer.rs` anchor IDs.
@@ -369,9 +445,9 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
             Some(sec.heading_path.join(" > "))
         };
 
-        if sec.body.chars().count() <= limit {
+        let sec_chars = count_utf8_chars(sec.body.as_bytes());
+        if sec_chars <= limit {
             let plain = prepend_breadcrumb(breadcrumb.as_deref(), &extract_plain_text(&sec.body));
-            let char_len = sec.body.chars().count();
             let content_hash = fnv1a_64_hex(sec.body.as_bytes());
             chunks.push(MarkdownChunk {
                 index: chunks.len(),
@@ -379,7 +455,7 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
                 heading_id: sec.heading_id,
                 markdown: sec.body,
                 plain_text: plain,
-                char_len,
+                char_len: sec_chars,
                 content_hash,
                 start_byte: sec.start_byte,
                 end_byte: sec.end_byte,
@@ -389,13 +465,14 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
 
         let blocks = split_fence_and_table_safe_blocks(&sec.body, sec.body_start_byte, limit);
         let mut acc = String::new();
+        let mut acc_chars = 0usize;
         let mut acc_start = 0usize;
         let mut acc_end = 0usize;
         for blk in blocks {
-            if !acc.is_empty() && acc.chars().count() + blk.text.chars().count() + 2 > limit {
+            if !acc.is_empty() && acc_chars + blk.char_len + 2 > limit {
                 let md = acc.trim().to_string();
+                let char_len = count_utf8_chars(md.as_bytes());
                 let plain = prepend_breadcrumb(breadcrumb.as_deref(), &extract_plain_text(&md));
-                let char_len = md.chars().count();
                 let content_hash = fnv1a_64_hex(md.as_bytes());
                 chunks.push(MarkdownChunk {
                     index: chunks.len(),
@@ -409,19 +486,22 @@ pub fn chunk_markdown(input: &str, max_chars: usize) -> Vec<MarkdownChunk> {
                     end_byte: acc_end,
                 });
                 acc.clear();
+                acc_chars = 0;
             }
             if acc.is_empty() {
                 acc_start = blk.start_byte;
             } else {
                 acc.push_str("\n\n");
+                acc_chars += 2;
             }
             acc_end = blk.end_byte;
             acc.push_str(&blk.text);
+            acc_chars += blk.char_len;
         }
         if !acc.trim().is_empty() {
             let md = acc.trim().to_string();
+            let char_len = count_utf8_chars(md.as_bytes());
             let plain = prepend_breadcrumb(breadcrumb.as_deref(), &extract_plain_text(&md));
-            let char_len = md.chars().count();
             let content_hash = fnv1a_64_hex(md.as_bytes());
             chunks.push(MarkdownChunk {
                 index: chunks.len(),
@@ -455,6 +535,7 @@ fn prepend_breadcrumb(breadcrumb: Option<&str>, plain: &str) -> String {
 
 struct SourceBlock {
     text: String,
+    char_len: usize,
     start_byte: usize,
     end_byte: usize,
 }
@@ -482,7 +563,7 @@ fn split_fence_and_table_safe_blocks(
     let raw_blocks = split_fence_safe_blocks(body, body_start_byte);
     let mut out = Vec::with_capacity(raw_blocks.len());
     for blk in raw_blocks {
-        if blk.text.chars().count() > limit {
+        if blk.char_len > limit {
             if let Some(table_parts) = split_large_gfm_table(&blk, limit) {
                 out.extend(table_parts);
                 continue;
@@ -496,6 +577,7 @@ fn split_fence_and_table_safe_blocks(
 fn split_large_gfm_table(block: &SourceBlock, limit: usize) -> Option<Vec<SourceBlock>> {
     struct LineSpan<'a> {
         text: &'a str,
+        char_len: usize,
         start_byte: usize,
         end_byte: usize,
     }
@@ -507,6 +589,7 @@ fn split_large_gfm_table(block: &SourceBlock, limit: usize) -> Option<Vec<Source
         let text = no_lf.strip_suffix('\r').unwrap_or(no_lf);
         lines.push(LineSpan {
             text,
+            char_len: count_utf8_chars(text.as_bytes()),
             start_byte: offset,
             end_byte: offset + text.len(),
         });
@@ -517,20 +600,24 @@ fn split_large_gfm_table(block: &SourceBlock, limit: usize) -> Option<Vec<Source
         return None;
     }
     let header_prefix = format!("{}\n{}", lines[0].text, lines[1].text);
+    let header_chars = lines[0].char_len + 1 + lines[1].char_len;
     let mut parts = Vec::new();
     let mut cur = header_prefix.clone();
+    let mut cur_chars = header_chars;
     let mut has_body_row = false;
     let mut chunk_start = 0usize;
     let mut chunk_end = 0usize;
 
     for row in &lines[2..] {
-        if has_body_row && cur.chars().count() + row.text.chars().count() + 1 > limit {
+        if has_body_row && cur_chars + row.char_len + 1 > limit {
             parts.push(SourceBlock {
                 text: cur,
+                char_len: cur_chars,
                 start_byte: chunk_start,
                 end_byte: chunk_end,
             });
             cur = header_prefix.clone();
+            cur_chars = header_chars;
             has_body_row = false;
         }
         if !has_body_row {
@@ -539,11 +626,13 @@ fn split_large_gfm_table(block: &SourceBlock, limit: usize) -> Option<Vec<Source
         chunk_end = row.end_byte;
         cur.push('\n');
         cur.push_str(row.text);
+        cur_chars += 1 + row.char_len;
         has_body_row = true;
     }
     if has_body_row {
         parts.push(SourceBlock {
             text: cur,
+            char_len: cur_chars,
             start_byte: chunk_start,
             end_byte: chunk_end,
         });
@@ -594,8 +683,10 @@ fn split_fence_safe_blocks(body: &str, body_start_byte: usize) -> Vec<SourceBloc
             if block_open {
                 let (ts, te) = trim_span(body, block_raw_start, rel_cursor);
                 if ts < te {
+                    let slice = &body[ts..te];
                     blocks.push(SourceBlock {
-                        text: body[ts..te].to_string(),
+                        char_len: count_utf8_chars(slice.as_bytes()),
+                        text: slice.to_string(),
                         start_byte: body_start_byte + ts,
                         end_byte: body_start_byte + te,
                     });
@@ -615,8 +706,10 @@ fn split_fence_safe_blocks(body: &str, body_start_byte: usize) -> Vec<SourceBloc
     if block_open {
         let (ts, te) = trim_span(body, block_raw_start, body.len());
         if ts < te {
+            let slice = &body[ts..te];
             blocks.push(SourceBlock {
-                text: body[ts..te].to_string(),
+                char_len: count_utf8_chars(slice.as_bytes()),
+                text: slice.to_string(),
                 start_byte: body_start_byte + ts,
                 end_byte: body_start_byte + te,
             });
@@ -657,91 +750,98 @@ fn heading_level_num(level: HeadingLevel) -> u8 {
 }
 
 /// Strip spoiler delimiters (`||`), resolve `:emoji:`, and omit bare `http(s)://` URLs
-/// so TTS never spells out raw URLs or markup characters.
-fn push_clean_plain_segment(out: &mut String, text: &str) {
+/// using SIMD jumps (`scan_any2('|', ':')`) and bulk slice copies.
+fn push_clean_plain_segment(writer: &mut PlainWriter, text: &str) {
     let bytes = text.as_bytes();
     let len = bytes.len();
-    let mut i = 0usize;
+    let mut i = scan_any2(bytes, b'|', b':', 0);
+    if i >= len {
+        writer.push_str_collapsed(text);
+        return;
+    }
 
+    let mut plain_start = 0usize;
     while i < len {
-        // Strip `||` spoiler delimiters while keeping inner text
-        if bytes[i] == b'|' && i + 1 < len && bytes[i + 1] == b'|' {
+        let b = bytes[i];
+        // 1. Strip `||` spoiler delimiters while keeping inner text
+        if b == b'|' && i + 1 < len && bytes[i + 1] == b'|' {
+            if i > plain_start {
+                writer.push_str_collapsed(&text[plain_start..i]);
+            }
             i += 2;
+            plain_start = i;
+            i = scan_any2(bytes, b'|', b':', i);
             continue;
         }
-        // Skip bare http(s):// URLs so TTS doesn't read raw URL strings
-        if (bytes[i] == b'h' || bytes[i] == b'H')
-            && (i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(')
-        {
-            let rest = &text[i..];
-            if (rest.len() >= 8 && rest.as_bytes()[..8].eq_ignore_ascii_case(b"https://"))
-                || (rest.len() >= 7 && rest.as_bytes()[..7].eq_ignore_ascii_case(b"http://"))
-            {
-                while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b')' {
-                    i += 1;
-                }
-                continue;
-            }
-        }
-        // Resolve :emoji: shortcode
-        if bytes[i] == b':' && i + 4 < len {
-            let max_end = (i + 15).min(len);
-            let mut j = i + 1;
-            let mut matched = false;
-            while j < max_end {
-                if bytes[j] == b':' {
-                    if let Some(em) = lookup_shortcode(&text[i + 1..j]) {
-                        out.push_str(em);
-                        i = j + 1;
-                        matched = true;
+
+        // 2. Colon triggers: bare `http(s)://` URL (skip for TTS) or `:emoji:` shortcode
+        if b == b':' {
+            if i + 2 < len && bytes[i + 1] == b'/' && bytes[i + 2] == b'/' {
+                let url_start = if i >= 5
+                    && i - 5 >= plain_start
+                    && bytes[i - 5..i].eq_ignore_ascii_case(b"https")
+                    && (i == 5 || bytes[i - 6].is_ascii_whitespace() || bytes[i - 6] == b'(')
+                {
+                    Some(i - 5)
+                } else if i >= 4
+                    && i - 4 >= plain_start
+                    && bytes[i - 4..i].eq_ignore_ascii_case(b"http")
+                    && (i == 4 || bytes[i - 5].is_ascii_whitespace() || bytes[i - 5] == b'(')
+                {
+                    Some(i - 4)
+                } else {
+                    None
+                };
+                if let Some(us) = url_start {
+                    if us > plain_start {
+                        writer.push_str_collapsed(&text[plain_start..us]);
                     }
-                    break;
+                    let mut end = i + 3;
+                    while end < len && !bytes[end].is_ascii_whitespace() && bytes[end] != b')' {
+                        end += 1;
+                    }
+                    i = end;
+                    plain_start = i;
+                    i = scan_any2(bytes, b'|', b':', i);
+                    continue;
                 }
-                if !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-') {
-                    break;
-                }
-                j += 1;
             }
-            if matched {
-                continue;
+
+            if i + 4 < len {
+                let max_end = (i + 15).min(len);
+                let mut j = i + 1;
+                let mut matched = false;
+                while j < max_end {
+                    if bytes[j] == b':' {
+                        if let Some(em) = lookup_shortcode(&text[i + 1..j]) {
+                            if i > plain_start {
+                                writer.push_str_collapsed(&text[plain_start..i]);
+                            }
+                            writer.push_non_ws(em);
+                            i = j + 1;
+                            plain_start = i;
+                            matched = true;
+                        }
+                        break;
+                    }
+                    if !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-') {
+                        break;
+                    }
+                    j += 1;
+                }
+                if matched {
+                    i = scan_any2(bytes, b'|', b':', i);
+                    continue;
+                }
             }
         }
 
-        // Copy next UTF-8 char
-        let ch = text[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-}
-
-fn collapse_plain_whitespace(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut nl_run = 0usize;
-    let mut prev_space = false;
-
-    for ch in s.chars() {
-        if ch == '\n' {
-            while out.ends_with(' ') {
-                out.pop();
-            }
-            if nl_run < 2 && !out.is_empty() {
-                out.push('\n');
-                nl_run += 1;
-            }
-            prev_space = false;
-        } else if ch == ' ' || ch == '\t' {
-            if !prev_space && !out.is_empty() && !out.ends_with('\n') {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else {
-            out.push(ch);
-            nl_run = 0;
-            prev_space = false;
-        }
+        i = scan_any2(bytes, b'|', b':', i + 1);
     }
 
-    out.trim().to_string()
+    if plain_start < len {
+        writer.push_str_collapsed(&text[plain_start..]);
+    }
 }
 
 #[cfg(test)]

@@ -42,6 +42,25 @@ final class Markdown
         | self::FLAG_SPOILERS
         | self::FLAG_EMOJI_SHORTCODES;
 
+    /** @var array<string, int> */
+    private const array FLAG_MAP = [
+        'soft_breaks' => self::FLAG_SOFT_BREAKS,
+        'auto_embeds' => self::FLAG_AUTO_EMBEDS,
+        'autolink_urls' => self::FLAG_AUTOLINK_URLS,
+        'syntax_highlight' => self::FLAG_SYNTAX_HIGHLIGHT,
+        'heading_ids' => self::FLAG_HEADING_IDS,
+        'allow_external_images' => self::FLAG_ALLOW_EXTERNAL_IMAGES,
+        'smart_punctuation' => self::FLAG_SMART_PUNCTUATION,
+        'frontmatter' => self::FLAG_FRONTMATTER,
+        'math' => self::FLAG_MATH,
+        'definition_lists' => self::FLAG_DEFINITION_LISTS,
+        'sub_sup' => self::FLAG_SUB_SUP,
+        'wikilinks' => self::FLAG_WIKILINKS,
+        'allow_local_images' => self::FLAG_ALLOW_LOCAL_IMAGES,
+        'spoilers' => self::FLAG_SPOILERS,
+        'emoji_shortcodes' => self::FLAG_EMOJI_SHORTCODES,
+    ];
+
     private const string CDEF = <<<'CDEF'
 typedef struct {
     char *ptr;
@@ -183,24 +202,7 @@ CDEF;
         if (($options['output_style'] ?? 'semantic') === 'utility') {
             $flags |= self::FLAG_UTILITY;
         }
-        $map = [
-            'soft_breaks' => self::FLAG_SOFT_BREAKS,
-            'auto_embeds' => self::FLAG_AUTO_EMBEDS,
-            'autolink_urls' => self::FLAG_AUTOLINK_URLS,
-            'syntax_highlight' => self::FLAG_SYNTAX_HIGHLIGHT,
-            'heading_ids' => self::FLAG_HEADING_IDS,
-            'allow_external_images' => self::FLAG_ALLOW_EXTERNAL_IMAGES,
-            'smart_punctuation' => self::FLAG_SMART_PUNCTUATION,
-            'frontmatter' => self::FLAG_FRONTMATTER,
-            'math' => self::FLAG_MATH,
-            'definition_lists' => self::FLAG_DEFINITION_LISTS,
-            'sub_sup' => self::FLAG_SUB_SUP,
-            'wikilinks' => self::FLAG_WIKILINKS,
-            'allow_local_images' => self::FLAG_ALLOW_LOCAL_IMAGES,
-            'spoilers' => self::FLAG_SPOILERS,
-            'emoji_shortcodes' => self::FLAG_EMOJI_SHORTCODES,
-        ];
-        foreach ($map as $key => $bit) {
+        foreach (self::FLAG_MAP as $key => $bit) {
             if (array_key_exists($key, $options)) {
                 if ((bool)$options[$key]) {
                     $flags |= $bit;

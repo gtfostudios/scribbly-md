@@ -1,25 +1,15 @@
 //! SIMD-accelerated HTML escaping, URL safety allowlist, and Unicode smuggling defense helpers.
 
-use memchr::{memchr2, memchr3};
+use std::borrow::Cow;
 
-/// Characters allowed verbatim in CommonMark `href="..."` attributes (mirrors RFC 3986 / CommonMark).
-#[rustfmt::skip]
-static HREF_SAFE: [u8; 128] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 1, 0, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1,
-    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0,
-];
+use crate::simd::{scan_any2, scan_any3, scan_html_escape5, scan_unsafe_href};
 
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
 /// Return true if `ch` is an invisible Unicode smuggling or Bidi-spoofing control character:
 /// - Unicode Tag block (`U+E0000..=U+E007F`, used for invisible prompt-injection smuggling)
 /// - Unicode Bidi overrides & isolates (`U+202A..=U+202E`, `U+2066..=U+2069`)
+#[cfg(test)]
 #[inline]
 pub fn is_dangerous_invisible(ch: char) -> bool {
     matches!(
@@ -28,31 +18,91 @@ pub fn is_dangerous_invisible(ch: char) -> bool {
     )
 }
 
-/// Strip dangerous invisible Unicode Tag and Bidi-override characters with a zero-allocation
-/// ASCII fast path (skips allocation on 99.9%+ of inputs).
-pub fn strip_dangerous_unicode(input: &str) -> std::borrow::Cow<'_, str> {
-    if input.is_ascii() || !input.chars().any(is_dangerous_invisible) {
-        return std::borrow::Cow::Borrowed(input);
-    }
-    let mut cleaned = String::with_capacity(input.len());
-    for ch in input.chars() {
-        if !is_dangerous_invisible(ch) {
-            cleaned.push(ch);
+/// If `bytes[i..]` begins with a UTF-8 encoded dangerous invisible code point, return its byte length
+/// (`3` for Bidi overrides/isolates, `4` for Unicode Tags); otherwise `0`.
+#[inline]
+pub(crate) fn dangerous_invisible_utf8_len(bytes: &[u8], i: usize) -> usize {
+    match bytes[i] {
+        // U+202A..=U+202E -> E2 80 AA..=AE; U+2066..=U+2069 -> E2 81 A6..=A9
+        0xE2 if i + 2 < bytes.len() => {
+            let b1 = bytes[i + 1];
+            let b2 = bytes[i + 2];
+            if (b1 == 0x80 && (0xAA..=0xAE).contains(&b2))
+                || (b1 == 0x81 && (0xA6..=0xA9).contains(&b2))
+            {
+                3
+            } else {
+                0
+            }
         }
+        // U+E0000..=U+E007F -> F3 A0 80..=81 80..=BF
+        0xF3 if i + 3 < bytes.len() => {
+            let b1 = bytes[i + 1];
+            let b2 = bytes[i + 2];
+            let b3 = bytes[i + 3];
+            if b1 == 0xA0 && (b2 == 0x80 || b2 == 0x81) && (0x80..=0xBF).contains(&b3) {
+                4
+            } else {
+                0
+            }
+        }
+        _ => 0,
     }
-    std::borrow::Cow::Owned(cleaned)
 }
 
-/// Escape `&`, `<`, `>` in HTML body text using SIMD `memchr3` bulk slice copies.
+/// Strip dangerous invisible Unicode Tag and Bidi-override characters with a single-pass SIMD
+/// lead-byte scanner (`0xE2`/`0xF3`) that skips clean ASCII and UTF-8 prose with zero allocations.
+pub fn strip_dangerous_unicode(input: &str) -> Cow<'_, str> {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut i = scan_any2(bytes, 0xE2, 0xF3, 0);
+    if i >= len {
+        return Cow::Borrowed(input);
+    }
+
+    let mut cleaned: Option<String> = None;
+    let mut last = 0usize;
+    while i < len {
+        let skip = dangerous_invisible_utf8_len(bytes, i);
+        if skip > 0 {
+            let buf = cleaned.get_or_insert_with(|| String::with_capacity(len));
+            if i > last {
+                buf.push_str(&input[last..i]);
+            }
+            i += skip;
+            last = i;
+        } else {
+            i += 1;
+        }
+        i = scan_any2(bytes, 0xE2, 0xF3, i);
+    }
+
+    match cleaned {
+        Some(mut buf) => {
+            if last < len {
+                buf.push_str(&input[last..]);
+            }
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(input),
+    }
+}
+
+/// Escape `&`, `<`, `>` in HTML body text using runtime-dispatched SIMD 3-byte bulk slice copies.
 ///
 /// Body text outside attributes does not require escaping `"` or `'`, allowing a single
-/// 3-byte NEON/AVX2 scan that skips clean prose at memory-bandwidth speed.
+/// 3-byte AVX2/SSE2/NEON/simd128 scan that skips clean prose at memory-bandwidth speed.
 #[inline]
 pub fn push_escaped_text(out: &mut String, input: &str) {
     let bytes = input.as_bytes();
+    let len = bytes.len();
     let mut start = 0usize;
-    while let Some(rel) = memchr3(b'&', b'<', b'>', &bytes[start..]) {
-        let idx = start + rel;
+    while start < len {
+        let idx = scan_any3(bytes, b'&', b'<', b'>', start);
+        if idx >= len {
+            out.push_str(&input[start..]);
+            return;
+        }
         if idx > start {
             out.push_str(&input[start..idx]);
         }
@@ -64,66 +114,70 @@ pub fn push_escaped_text(out: &mut String, input: &str) {
         out.push_str(esc);
         start = idx + 1;
     }
-    if start < bytes.len() {
-        out.push_str(&input[start..]);
-    }
 }
 
 /// Escape `&`, `<`, `>`, `"`, `'` into HTML entities (safe for both attributes and text).
-/// Uses a SIMD `memchr3` + `memchr2` pre-check so clean attribute values copy in one bulk `memcpy`.
+/// Uses a single-pass SIMD nibble-LUT scanner (`vpshufb`/`pshufb`/`vqtbl1q_u8`) for both
+/// clean and dirty strings — zero scalar byte-by-byte fallback.
 #[inline]
 pub fn push_escaped(out: &mut String, input: &str) {
     let bytes = input.as_bytes();
-    if memchr3(b'&', b'<', b'>', bytes).is_none() && memchr2(b'"', b'\'', bytes).is_none() {
-        out.push_str(input);
-        return;
-    }
-    let mut last = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
-        let esc = match b {
+    let len = bytes.len();
+    let mut start = 0usize;
+    while start < len {
+        let idx = scan_html_escape5(bytes, start);
+        if idx >= len {
+            out.push_str(&input[start..]);
+            return;
+        }
+        if idx > start {
+            out.push_str(&input[start..idx]);
+        }
+        let esc = match bytes[idx] {
             b'&' => "&amp;",
             b'<' => "&lt;",
             b'>' => "&gt;",
             b'"' => "&quot;",
-            b'\'' => "&#039;",
-            _ => continue,
+            _ => "&#039;",
         };
-        if i > last {
-            out.push_str(&input[last..i]);
-        }
         out.push_str(esc);
-        last = i + 1;
-    }
-    if last < bytes.len() {
-        out.push_str(&input[last..]);
+        start = idx + 1;
     }
 }
 
 /// Write a CommonMark-safe `href`/`src` attribute value: percent-encodes unsafe bytes (spaces,
 /// controls, non-ASCII, `<`, `>`, `"`, `\`) while escaping `&` as `&amp;`.
+/// Clean URLs copy in a single SIMD-verified bulk `memcpy`.
+#[inline]
 pub fn push_escaped_href(out: &mut String, url: &str) {
     let bytes = url.as_bytes();
-    let mut last = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
-        if b < 128 && HREF_SAFE[b as usize] == 1 {
-            continue;
+    let len = bytes.len();
+    let mut start = 0usize;
+    while start < len {
+        let idx = scan_unsafe_href(bytes, start);
+        if idx >= len {
+            out.push_str(&url[start..]);
+            return;
         }
-        if i > last {
-            out.push_str(&url[last..i]);
+        if idx > start {
+            out.push_str(&url[start..idx]);
         }
+        let b = bytes[idx];
         if b == b'&' {
             out.push_str("&amp;");
         } else if b == b'\'' {
             out.push_str("&#039;");
         } else {
-            out.push('%');
-            out.push(HEX_UPPER[(b >> 4) as usize] as char);
-            out.push(HEX_UPPER[(b & 0x0f) as usize] as char);
+            let pct = [
+                b'%',
+                HEX_UPPER[(b >> 4) as usize],
+                HEX_UPPER[(b & 0x0f) as usize],
+            ];
+            if let Ok(s) = std::str::from_utf8(&pct) {
+                out.push_str(s);
+            }
         }
-        last = i + 1;
-    }
-    if last < bytes.len() {
-        out.push_str(&url[last..]);
+        start = idx + 1;
     }
 }
 
@@ -156,7 +210,8 @@ pub fn is_external_http_url(url: &str) -> bool {
 }
 
 /// Check if an external `http(s)://` URL's host matches an entry in `allowlist` (exact host or
-/// `.domain` suffix, case-insensitive). Prevents zero-click Markdown image data exfiltration.
+/// `.domain` suffix, case-insensitive, zero heap allocations).
+/// Prevents zero-click Markdown image data exfiltration.
 pub fn is_allowed_image_host(url: &str, allowlist: &[String]) -> bool {
     if allowlist.is_empty() {
         return true;
@@ -175,23 +230,23 @@ pub fn is_allowed_image_host(url: &str, allowlist: &[String]) -> bool {
     if authority.contains('@') || authority.is_empty() {
         return false;
     }
-    let host = authority
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let host = authority.split(':').next().unwrap_or("");
     if host.is_empty() {
         return false;
     }
+    let host_bytes = host.as_bytes();
     allowlist.iter().any(|allowed| {
-        let a = allowed.trim().to_ascii_lowercase();
+        let a = allowed.trim();
         if a.is_empty() {
             return false;
         }
+        let ab = a.as_bytes();
         if let Some(suffix) = a.strip_prefix('.') {
-            host == suffix || host.ends_with(&a)
+            host.eq_ignore_ascii_case(suffix)
+                || (host_bytes.len() >= ab.len()
+                    && host_bytes[host_bytes.len() - ab.len()..].eq_ignore_ascii_case(ab))
         } else {
-            host == a
+            host.eq_ignore_ascii_case(a)
         }
     })
 }
@@ -218,4 +273,44 @@ pub fn is_safe_local_image_url(url: &str, prefixes: &[String]) -> bool {
             .any(|p| !p.is_empty() && trimmed.starts_with(p.as_str()));
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dangerous_invisible_utf8_matches_char_predicate_and_borrows_clean_utf8() {
+        let mut buf = [0u8; 4];
+        for cp in (0x2000u32..=0x20FF).chain(0xDFF80u32..=0xE0100) {
+            if let Some(ch) = char::from_u32(cp) {
+                let s = ch.encode_utf8(&mut buf);
+                let got = dangerous_invisible_utf8_len(s.as_bytes(), 0);
+                let expected = if is_dangerous_invisible(ch) {
+                    s.len()
+                } else {
+                    0
+                };
+                assert_eq!(got, expected, "mismatch for U+{cp:04X}");
+            }
+        }
+
+        let clean = "Hello café — 🦀 日本語";
+        assert!(matches!(strip_dangerous_unicode(clean), Cow::Borrowed(_)));
+        let dirty = "Hi\u{202E}bad\u{E0041}ok";
+        assert_eq!(strip_dangerous_unicode(dirty).as_ref(), "Hibadok");
+    }
+
+    #[test]
+    fn push_escaped_href_and_host_allowlist_work_zero_alloc() {
+        let mut out = String::new();
+        push_escaped_href(&mut out, "https://example.org/a b&c'd<e>");
+        assert_eq!(out, "https://example.org/a%20b&amp;c&#039;d%3Ce%3E");
+
+        let allow = vec!["cdn.Example.COM".to_string(), ".example.org".to_string()];
+        assert!(is_allowed_image_host("https://CDN.example.com/a.png", &allow));
+        assert!(is_allowed_image_host("https://img.EXAMPLE.ORG/b.png", &allow));
+        assert!(is_allowed_image_host("https://example.org/b.png", &allow));
+        assert!(!is_allowed_image_host("https://evil-example.org/b.png", &allow));
+    }
 }

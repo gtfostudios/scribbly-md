@@ -8,6 +8,92 @@
 //!   ensures outer pipes for clean readability).
 //! - Auto-closes unclosed fenced code blocks at EOF so truncated output never swallows later sections.
 
+use std::borrow::Cow;
+
+use crate::escape::dangerous_invisible_utf8_len;
+use crate::simd::scan_non_ascii_or_byte;
+
+/// Single-pass SIMD pre-cleaner replacing CRLF/CR -> LF, NBSP -> space, expanding PDF ligatures
+/// (fi/fl/ff/ffi/ffl), and stripping zero-width & Bidi/Tag smuggling characters.
+/// Allocates nothing when the input already has clean LF endings and no OCR/invisible characters.
+fn preclean_ocr_unicode(stripped: &str) -> Cow<'_, str> {
+    let bytes = stripped.as_bytes();
+    let len = bytes.len();
+    let mut i = scan_non_ascii_or_byte(bytes, b'\r', 0);
+    if i >= len {
+        return Cow::Borrowed(stripped);
+    }
+
+    let mut out: Option<String> = None;
+    let mut last = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+        let (skip, repl): (usize, &str) = match b {
+            b'\r' => {
+                let s = if i + 1 < len && bytes[i + 1] == b'\n' {
+                    2
+                } else {
+                    1
+                };
+                (s, "\n")
+            }
+            // U+00A0 NBSP -> C2 A0
+            0xC2 if i + 1 < len && bytes[i + 1] == 0xA0 => (2, " "),
+            // U+200B..=U+200D ZWSP/ZWNJ/ZWJ -> E2 80 8B..=8D, plus Bidi overrides/isolates
+            0xE2 if i + 2 < len => {
+                if bytes[i + 1] == 0x80 && (0x8B..=0x8D).contains(&bytes[i + 2]) {
+                    (3, "")
+                } else {
+                    let d = dangerous_invisible_utf8_len(bytes, i);
+                    (d, "")
+                }
+            }
+            // U+FB00..=U+FB04 PDF ligatures -> EF AC 80..=84
+            0xEF if i + 2 < len && bytes[i + 1] == 0xAC => match bytes[i + 2] {
+                0x80 => (3, "ff"),
+                0x81 => (3, "fi"),
+                0x82 => (3, "fl"),
+                0x83 => (3, "ffi"),
+                0x84 => (3, "ffl"),
+                _ => (0, ""),
+            },
+            // U+E0000..=U+E007F Unicode Tags
+            0xF3 => (dangerous_invisible_utf8_len(bytes, i), ""),
+            _ => (0, ""),
+        };
+
+        if skip > 0 {
+            let buf = out.get_or_insert_with(|| String::with_capacity(len));
+            if i > last {
+                buf.push_str(&stripped[last..i]);
+            }
+            if !repl.is_empty() {
+                buf.push_str(repl);
+            }
+            i += skip;
+            last = i;
+        } else {
+            // Skip remaining continuation bytes of this non-ASCII scalar value.
+            i += 1;
+            while i < len && (bytes[i] & 0xC0) == 0x80 {
+                i += 1;
+            }
+        }
+        i = scan_non_ascii_or_byte(bytes, b'\r', i);
+    }
+
+    match out {
+        Some(mut buf) => {
+            if last < len {
+                buf.push_str(&stripped[last..]);
+            }
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(stripped),
+    }
+}
+
 /// Normalize and repair Markdown text (safe for both clean GFM and noisy OCR output).
 pub fn normalize_markdown(input: &str) -> String {
     let stripped = input.strip_prefix('\u{feff}').unwrap_or(input);
@@ -15,58 +101,34 @@ pub fn normalize_markdown(input: &str) -> String {
         return String::new();
     }
 
-    // 1. Line-end & OCR Unicode normalization (single allocation only if needed):
-    //    normalizes CRLF/CR -> LF, expands PDF ligatures (fi/fl/ff/ffi/ffl), replaces NBSP
-    //    with regular spaces, and strips zero-width invisible characters.
-    let owned_clean;
-    let needs_preclean = stripped.contains('\r')
-        || stripped.contains('\u{00a0}')
-        || stripped.contains('\u{200b}')
-        || stripped.contains('\u{200c}')
-        || stripped.contains('\u{200d}')
-        || stripped.contains('\u{fb00}')
-        || stripped.contains('\u{fb01}')
-        || stripped.contains('\u{fb02}')
-        || stripped.contains('\u{fb03}')
-        || stripped.contains('\u{fb04}')
-        || (!stripped.is_ascii() && stripped.chars().any(crate::escape::is_dangerous_invisible));
-    let src = if needs_preclean {
-        let mut s = String::with_capacity(stripped.len());
-        let mut chars = stripped.chars().peekable();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '\r' => {
-                    if chars.peek() == Some(&'\n') {
-                        chars.next();
-                    }
-                    s.push('\n');
-                }
-                '\u{00a0}' => s.push(' '),
-                '\u{200b}' | '\u{200c}' | '\u{200d}' => {}
-                c if crate::escape::is_dangerous_invisible(c) => {}
-                '\u{fb00}' => s.push_str("ff"),
-                '\u{fb01}' => s.push_str("fi"),
-                '\u{fb02}' => s.push_str("fl"),
-                '\u{fb03}' => s.push_str("ffi"),
-                '\u{fb04}' => s.push_str("ffl"),
-                other => s.push(other),
-            }
-        }
-        owned_clean = s;
-        owned_clean.as_str()
-    } else {
-        stripped
-    };
+    // 1. Single-pass SIMD line-end & OCR Unicode pre-clean (zero-alloc on clean inputs).
+    let precleaned = preclean_ocr_unicode(stripped);
+    let src = precleaned.as_ref();
 
+    // 2. Single pre-allocated output string (avoids O(lines) Vec<String> heap allocations).
     let raw_lines: Vec<&str> = src.lines().collect();
     let n = raw_lines.len();
-    let mut out_lines: Vec<String> = Vec::with_capacity(n + 4);
+    let mut out = String::with_capacity(src.len() + 32);
+    let mut has_content = false;
+    let mut pending_blank = false;
 
     let mut in_fence = false;
     let mut fence_char = b'`';
     let mut fence_len = 0usize;
-    let mut blank_run = 0usize;
     let mut i = 0usize;
+
+    #[inline]
+    fn push_line(out: &mut String, has_content: &mut bool, pending_blank: &mut bool, line: &str) {
+        if *has_content {
+            out.push('\n');
+            if *pending_blank {
+                out.push('\n');
+                *pending_blank = false;
+            }
+        }
+        out.push_str(line);
+        *has_content = true;
+    }
 
     while i < n {
         let line = raw_lines[i];
@@ -82,8 +144,7 @@ pub fn normalize_markdown(input: &str) -> String {
                     in_fence = true;
                     fence_char = fc;
                     fence_len = run;
-                    blank_run = 0;
-                    out_lines.push(line.trim_end().to_string());
+                    push_line(&mut out, &mut has_content, &mut pending_blank, line.trim_end());
                     i += 1;
                     continue;
                 } else if fc == fence_char
@@ -91,8 +152,7 @@ pub fn normalize_markdown(input: &str) -> String {
                     && trimmed_start[run..].trim().is_empty()
                 {
                     in_fence = false;
-                    blank_run = 0;
-                    out_lines.push(line.trim_end().to_string());
+                    push_line(&mut out, &mut has_content, &mut pending_blank, line.trim_end());
                     i += 1;
                     continue;
                 }
@@ -100,21 +160,19 @@ pub fn normalize_markdown(input: &str) -> String {
         }
 
         if in_fence {
-            out_lines.push(line.to_string());
+            push_line(&mut out, &mut has_content, &mut pending_blank, line);
             i += 1;
             continue;
         }
 
-        // Collapse excessive blank lines outside code fences
+        // Collapse excessive blank lines outside code fences (defer emission to drop trailing blanks)
         if line.trim().is_empty() {
-            if !out_lines.is_empty() && blank_run == 0 {
-                out_lines.push(String::new());
-                blank_run = 1;
+            if has_content {
+                pending_blank = true;
             }
             i += 1;
             continue;
         }
-        blank_run = 0;
 
         // Safe OCR soft-hyphen de-hyphenation: rejoin `docu-\nment` when the next line starts
         // with a lowercase ASCII letter (outside code fences, tables, headings, and lists).
@@ -123,15 +181,26 @@ pub fn normalize_markdown(input: &str) -> String {
             && !looks_like_table_row(line)
             && !trimmed_start.starts_with('#')
         {
-            let mut merged = line.trim_end().trim_end_matches('-').to_string();
-            let mut next_idx = i + 1;
-            merged.push_str(raw_lines[next_idx].trim_start());
-            while next_idx + 1 < n && is_ocr_hyphen_wrap(&merged, raw_lines[next_idx + 1]) {
-                merged = merged.trim_end().trim_end_matches('-').to_string();
-                next_idx += 1;
-                merged.push_str(raw_lines[next_idx].trim_start());
+            if has_content {
+                out.push('\n');
+                if pending_blank {
+                    out.push('\n');
+                    pending_blank = false;
+                }
             }
-            out_lines.push(merged);
+            let merged_start = out.len();
+            out.push_str(line.trim_end().trim_end_matches('-'));
+            let mut next_idx = i + 1;
+            out.push_str(raw_lines[next_idx].trim_start());
+            while next_idx + 1 < n
+                && is_ocr_hyphen_wrap(&out[merged_start..], raw_lines[next_idx + 1])
+            {
+                let trimmed_len = out[merged_start..].trim_end().trim_end_matches('-').len();
+                out.truncate(merged_start + trimmed_len);
+                next_idx += 1;
+                out.push_str(raw_lines[next_idx].trim_start());
+            }
+            has_content = true;
             i = next_idx + 1;
             continue;
         }
@@ -143,40 +212,62 @@ pub fn normalize_markdown(input: &str) -> String {
             while end < n && looks_like_table_row(raw_lines[end]) {
                 end += 1;
             }
-            repair_table_block(&raw_lines[start..end], &mut out_lines);
+            repair_table_block(
+                &raw_lines[start..end],
+                &mut out,
+                &mut has_content,
+                &mut pending_blank,
+            );
             i = end;
             continue;
         }
 
         // Fix malformed ATX heading without space (`##Heading` -> `## Heading`, skipping `#hashtag` / `#123`)
-        if let Some(fixed_heading) = fix_missing_heading_space(line) {
-            out_lines.push(fixed_heading);
+        if let Some((hashes, rest)) = split_missing_heading_space(line) {
+            if has_content {
+                out.push('\n');
+                if pending_blank {
+                    out.push('\n');
+                    pending_blank = false;
+                }
+            }
+            out.push_str(hashes);
+            out.push(' ');
+            out.push_str(rest);
+            has_content = true;
             i += 1;
             continue;
         }
 
         // Preserve intentional 2-space Markdown hard breaks; trim stray single trailing space
-        let cleaned = if line.ends_with("  ") {
-            let body = line.trim_end();
-            format!("{body}  ")
+        if has_content {
+            out.push('\n');
+            if pending_blank {
+                out.push('\n');
+                pending_blank = false;
+            }
+        }
+        if line.ends_with("  ") {
+            out.push_str(line.trim_end());
+            out.push_str("  ");
         } else {
-            line.trim_end().to_string()
-        };
-        out_lines.push(cleaned);
+            out.push_str(line.trim_end());
+        }
+        has_content = true;
         i += 1;
     }
 
     // Auto-close dangling fenced code block at EOF
     if in_fence {
-        let ch = fence_char as char;
-        out_lines.push(std::iter::repeat_n(ch, fence_len).collect());
+        if has_content {
+            out.push('\n');
+        }
+        for _ in 0..fence_len {
+            out.push(fence_char as char);
+        }
     }
 
-    while out_lines.last().is_some_and(|l| l.is_empty()) {
-        out_lines.pop();
-    }
-
-    out_lines.join("\n")
+    out
 }
 
 fn looks_like_table_row(line: &str) -> bool {
@@ -194,8 +285,9 @@ fn looks_like_table_sep(line: &str) -> bool {
         .all(|b| matches!(b, b'|' | b'-' | b'=' | b':' | b' ' | b'\t'))
 }
 
-/// Split a table row into cells without splitting on escaped `\|` or pipes inside `` `...` ``.
-fn split_table_cells(line: &str) -> Vec<String> {
+/// Split a table row into borrowed trimmed cell slices without splitting on escaped `\|` or pipes
+/// inside `` `...` ``.
+fn split_table_cells(line: &str) -> Vec<&str> {
     let mut t = line.trim();
     if let Some(stripped) = t.strip_prefix('|') {
         t = stripped;
@@ -229,20 +321,24 @@ fn split_table_cells(line: &str) -> Vec<String> {
             continue;
         }
         if !in_code && bytes[i] == b'|' {
-            cells.push(t[start..i].trim().to_string());
+            cells.push(t[start..i].trim());
             start = i + 1;
         }
         i += 1;
     }
-    cells.push(t[start..].trim().to_string());
+    cells.push(t[start..].trim());
     cells
 }
 
-fn repair_table_block(rows: &[&str], out: &mut Vec<String>) {
+fn repair_table_block(
+    rows: &[&str],
+    out: &mut String,
+    has_content: &mut bool,
+    pending_blank: &mut bool,
+) {
     let header_cells = split_table_cells(rows[0]);
     let sep_cells = split_table_cells(rows[1]);
-    let mut body_parsed: Vec<Vec<String>> =
-        rows[2..].iter().map(|r| split_table_cells(r)).collect();
+    let body_parsed: Vec<Vec<&str>> = rows[2..].iter().map(|r| split_table_cells(r)).collect();
 
     // Target column count = max(header, body rows) so no OCR data cells are ever dropped
     let mut col_count = header_cells.len().max(1);
@@ -250,33 +346,54 @@ fn repair_table_block(rows: &[&str], out: &mut Vec<String>) {
         col_count = col_count.max(r.len());
     }
 
-    let mut header = header_cells;
-    header.resize_with(col_count, String::new);
-    out.push(format!("| {} |", header.join(" | ")));
+    let write_row = |out: &mut String,
+                     has_content: &mut bool,
+                     pending_blank: &mut bool,
+                     cells: &[&str]| {
+        if *has_content {
+            out.push('\n');
+            if *pending_blank {
+                out.push('\n');
+                *pending_blank = false;
+            }
+        }
+        out.push('|');
+        for c in 0..col_count {
+            out.push(' ');
+            if let Some(&cell) = cells.get(c) {
+                out.push_str(cell);
+            }
+            out.push_str(" |");
+        }
+        *has_content = true;
+    };
+
+    write_row(out, has_content, pending_blank, &header_cells);
 
     // Normalize separator cells preserving `:---`, `:---:`, `---:` alignments
-    let mut norm_sep = Vec::with_capacity(col_count);
+    if *has_content {
+        out.push('\n');
+    }
+    out.push('|');
     for c in 0..col_count {
-        let raw = sep_cells.get(c).map(String::as_str).unwrap_or("---").trim();
+        let raw = sep_cells.get(c).copied().unwrap_or("---").trim();
         let left = raw.starts_with(':');
         let right = raw.ends_with(':');
         let token = match (left, right) {
-            (true, true) => ":---:",
-            (true, false) => ":---",
-            (false, true) => "---:",
-            (false, false) => "---",
+            (true, true) => " :---: |",
+            (true, false) => " :--- |",
+            (false, true) => " ---: |",
+            (false, false) => " --- |",
         };
-        norm_sep.push(token);
+        out.push_str(token);
     }
-    out.push(format!("| {} |", norm_sep.join(" | ")));
 
-    for row in &mut body_parsed {
-        row.resize_with(col_count, String::new);
-        out.push(format!("| {} |", row.join(" | ")));
+    for row in &body_parsed {
+        write_row(out, has_content, pending_blank, row);
     }
 }
 
-fn fix_missing_heading_space(line: &str) -> Option<String> {
+fn split_missing_heading_space(line: &str) -> Option<(&str, &str)> {
     let trimmed = line.trim();
     let bytes = trimmed.as_bytes();
     let hashes = bytes.iter().take_while(|&&b| b == b'#').count();
@@ -289,7 +406,7 @@ fn fix_missing_heading_space(line: &str) -> Option<String> {
         return None;
     }
     if next.is_ascii_alphabetic() {
-        Some(format!("{} {}", &trimmed[..hashes], &trimmed[hashes..]))
+        Some((&trimmed[..hashes], &trimmed[hashes..]))
     } else {
         None
     }

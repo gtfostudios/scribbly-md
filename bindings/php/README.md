@@ -4,6 +4,14 @@ Zero-dependency PHP 8.2 to 8.5 FFI wrapper (`Scribbly\Md\Markdown`) backed by `l
 
 ## Setup
 
+Install the PHP bindings via [Packagist](https://packagist.org/packages/gtfostudios/scribbly-md):
+
+```bash
+composer require gtfostudios/scribbly-md
+```
+
+Install the native library via APT (`apt.gtfostudios.com`), GitHub Releases, or build from source:
+
 ```bash
 cargo build --release
 sudo install -m 0755 target/release/libscribbly_md.so /usr/local/lib/libscribbly_md.so

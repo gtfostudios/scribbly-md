@@ -2,17 +2,16 @@
 
 ## Planned
 
-- Prebuilt GitHub Release binaries for `macos-arm64` (Linux `arm64`/`amd64` `.deb`/`.rpm`, APT packages, and `wasm32` baseline + `simd128` bundles are automated in `.github/workflows/release.yml`).
-- Publish `v0.6.0` crate to crates.io (`cargo publish`) and register repository on Packagist (`composer.json` ready at repository root).
+- Prebuilt GitHub Release binaries for `macos-arm64` (Linux `arm64`/`amd64` `.deb`/`.rpm`, APT packages, `wasm32` baseline + `simd128` bundles, crates.io, and Packagist are live).
 
 ## Completed in v0.6.0
 
+- Published `scribbly-md` `0.6.0` to [crates.io](https://crates.io/crates/scribbly-md) and `gtfostudios/scribbly-md` `v0.6.0` to [Packagist](https://packagist.org/packages/gtfostudios/scribbly-md), alongside automated Linux `amd64`/`arm64` `.deb`/`.rpm` + `wasm32` bundles in `.github/workflows/release.yml` and signed APT packages at `apt.gtfostudios.com`.
 - Replaced all framework utility classes and `.ui-*` / `--color-*` tokens with standalone `.scribbly-*` classes, `--scribbly-*` CSS custom properties (`css/scribbly-prose.css`), and `data-scribbly-*` hooks.
 - Aligned Semantic GFM alerts to exact GitHub `.markdown-alert-{note,tip,important,warning,caution}` classes and made Semantic embeds framework-free.
 - Added optional per-tag custom CSS class overrides (`RenderOptions::class_overrides`) across Rust, C-ABI JSON, PHP FFI, and WASM with zero-cost fast path and HTML-attribute escaping.
 - Added quarantined runtime-dispatched SIMD leaf module (`src/simd.rs`: AVX2, SSSE3/SSE2, aarch64 NEON, wasm32 simd128, 64-bit SWAR) with `#[forbid(unsafe_code)]` on all 8 upper modules and dropped the direct `memchr` dependency.
 - Refreshed `BENCHMARKS.md` on an idle `x86_64` AVX2 host (135.2 MiB/s CLI, 165.8 MiB/s / 1.75 us `p50` PHP 8.5 FFI).
-- Added tag-triggered `.github/workflows/release.yml` for Linux `amd64`/`arm64` `.deb`/`.rpm` and `wasm32` baseline + `+simd128` bundles, plus root `composer.json` for Packagist.
 
 ## Completed in v0.5.0
 

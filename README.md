@@ -6,7 +6,7 @@ Named after the Australian scribbly gum (*Eucalyptus haemastoma*), whose smooth 
 
 **Current status:** Pre-1.0 (`v0.6.0`) | **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
-[Install](INSTALL.md) | [Benchmarks](BENCHMARKS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md)
+[Install](INSTALL.md) | [Benchmarks](BENCHMARKS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md) | [crates.io](https://crates.io/crates/scribbly-md) | [Packagist](https://packagist.org/packages/gtfostudios/scribbly-md)
 
 ---
 
@@ -95,7 +95,11 @@ cargo build --release
 ./target/release/scribbly-md chunks guide.md --max-chars 1200
 ```
 
-### Rust (`rlib`)
+### Rust (`rlib` via crates.io)
+
+```bash
+cargo add scribbly-md
+```
 
 ```rust
 use scribbly_md::{
@@ -114,7 +118,13 @@ let clean = normalize_markdown("##NoSpace\r\n\r\n```rust\nlet x = 1;");
 let rag   = chunk_markdown(doc, 1200);
 ```
 
-### PHP 8.2+ FFI (`bindings/php/`)
+### PHP 8.2+ FFI (`gtfostudios/scribbly-md` via Packagist)
+
+```bash
+composer require gtfostudios/scribbly-md
+```
+
+Or run the bundled smoke test directly from source:
 
 ```bash
 cargo build --release

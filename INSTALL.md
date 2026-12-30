@@ -24,18 +24,28 @@ sudo install -m 0644 include/scribbly_md.h /usr/local/include/scribbly_md.h
 sudo ldconfig
 ```
 
-## 2. Rust Dependency (`rlib`)
+## 2. Rust Dependency (`rlib` via crates.io)
 
-Add `scribbly-md` to your `Cargo.toml`:
+Add `scribbly-md` from [crates.io](https://crates.io/crates/scribbly-md):
+
+```bash
+cargo add scribbly-md
+```
+
+Or in `Cargo.toml`:
 
 ```toml
 [dependencies]
-scribbly-md = { git = "https://github.com/gtfostudios/scribbly-md", tag = "v0.6.0" }
+scribbly-md = "0.6"
 ```
 
-## 3. PHP 8.2+ FFI Integration (`bindings/php/`)
+## 3. PHP 8.2+ FFI Integration (`gtfostudios/scribbly-md` via Packagist)
 
-The PHP wrapper in `bindings/php/` requires `ext-ffi` and `ext-json`, with zero Composer dependencies.
+The PHP wrapper requires `ext-ffi` and `ext-json`, with zero Composer dependencies. Install via [Packagist](https://packagist.org/packages/gtfostudios/scribbly-md):
+
+```bash
+composer require gtfostudios/scribbly-md
+```
 
 ### Development / CLI
 

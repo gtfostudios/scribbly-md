@@ -44,7 +44,9 @@ jobs:
       - name: Build release-dist binary and shared library
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.cross_cc }}
-        run: cargo build --profile release-dist --target ${{ matrix.target }}
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=${HOME}=/build --remap-path-prefix=${PWD}=/src"
+          cargo build --profile release-dist --target ${{ matrix.target }}
 
       - name: Install nfpm
         run: |
@@ -100,9 +102,11 @@ jobs:
           fi
           BUNDLE="dist/scribbly-md-v${PKG_VERSION}-wasm32"
           mkdir -p "${BUNDLE}"
-          cargo build --profile release-dist --lib --target wasm32-unknown-unknown
+          RUSTFLAGS="--remap-path-prefix=${HOME}=/build --remap-path-prefix=${PWD}=/src" \
+            cargo build --profile release-dist --lib --target wasm32-unknown-unknown
           cp target/wasm32-unknown-unknown/release-dist/scribbly_md.wasm "${BUNDLE}/scribbly_md.wasm"
-          RUSTFLAGS="-C target-feature=+simd128" cargo build --profile release-dist --lib --target wasm32-unknown-unknown
+          RUSTFLAGS="--remap-path-prefix=${HOME}=/build --remap-path-prefix=${PWD}=/src -C target-feature=+simd128" \
+            cargo build --profile release-dist --lib --target wasm32-unknown-unknown
           cp target/wasm32-unknown-unknown/release-dist/scribbly_md.wasm "${BUNDLE}/scribbly_md_simd128.wasm"
           cp bindings/wasm/scribbly-md.js css/scribbly-hl.css css/scribbly-prose.css "${BUNDLE}/"
           chmod 0644 "${BUNDLE}"/*

@@ -4,6 +4,19 @@ All notable changes to `scribbly-md` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-30
+### Breaking
+- **Self-contained `.scribbly-*` Utility markup & `data-scribbly-*` hooks:** Replaced all framework-specific utility classes (`bg-surface-*`, `text-accent`, `rounded-3xl`, etc.), legacy `.ui-*` classes, `--color-*` CSS variables, and generic `data-*` hooks across `OutputStyle::Utility`, mentions, and embeds with standalone `.scribbly-*` classes, `--scribbly-*` custom properties in `css/scribbly-prose.css`, and `data-scribbly-*` attributes (`data-scribbly-spoiler`, `data-scribbly-copy`, `data-scribbly-lightbox-src`, `data-scribbly-lightbox-alt`, `data-scribbly-youtube`, `data-scribbly-x`, `data-scribbly-mention`). C-ABI stays at `SCRIBBLY_MD_ABI_VERSION = 5`.
+- **Exact GitHub GFM Alert classes in Semantic mode:** Mapped `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, and `[!CAUTION]` to exact `.markdown-alert-{note,tip,important,warning,caution}` classes (previously collapsed `note`/`important` into `info` and `caution` into `danger`), with matching `.scribbly-callout-{note,tip,important,warning,caution}` in Utility mode.
+- **Framework-free Semantic embeds & mentions:** Standalone YouTube/X embeds in `Semantic` mode emit clean `<figure class="scribbly-embed scribbly-embed-youtube|x">` with no wrapper div or utility classes; `@mentions` emit `<a class="scribbly-mention" data-scribbly-mention="...">` using `push_escaped_href()`.
+
+### Performance
+- **Quarantined runtime-dispatched SIMD leaf (`src/simd.rs`):** Added zero-`SIGILL` `OnceLock` runtime dispatch for `AVX2`, `SSSE3`/`SSE2`, `aarch64` `NEON`, `wasm32` `simd128`, and zero-unsafe 64-bit `SWAR` kernels while enforcing `#[forbid(unsafe_code)]` on all 8 upper modules. Removed direct `memchr` crate dependency (now 3 crate deps total) and added `[profile.release-dist]` fat-LTO profile.
+- **Single-pass SIMD hot paths & zero-alloc streaming:** Vectorized HTML/href escaping (two-table nibble LUT), invisible Unicode lead-byte stripping (`0xE2`/`0xF3`), inline trigger jumping (`DocInlineHints`), OCR normalization, plain-text extraction (`PlainWriter`), and UTF-8 char counting (fixing quadratic `.chars().count()` in chunk/table splitting). Added a 256-entry lexer jump table, safe-token fast path, length-bucketed keyword/emoji dispatch, reusable renderer scratch buffers, and hoisted PHP `FLAG_MAP` constant.
+
+### Fixed
+- **Repo hygiene & docs:** Removed remaining internal-app doc comments from `src/embeds.rs` and `src/renderer.rs`, updated URL percent-encoding docs to cite CommonMark / RFC 3986, updated `SECURITY.md` unsafe scope for `src/simd.rs`, and added `.zing-lib.toml` to `.gitignore`.
+
 ## [0.5.0] - 2026-12-28
 ### Breaking
 - **C-ABI v5 (`SCRIBBLY_MD_ABI_VERSION = 5`):** Flipped bit 0 from `SCRIBBLY_FLAG_SEMANTIC` to `SCRIBBLY_FLAG_UTILITY` so clean Semantic HTML5 is the default everywhere (`OutputStyle::default()` is `Semantic`). Added `SCRIBBLY_FLAG_ALLOW_LOCAL_IMAGES` (`1 << 13`), `SCRIBBLY_FLAG_SPOILERS` (`1 << 14`), and `SCRIBBLY_FLAG_EMOJI_SHORTCODES` (`1 << 15`).

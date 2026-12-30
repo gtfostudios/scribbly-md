@@ -1,148 +1,289 @@
-/* scribbly-md reference WCAG-AA prose stylesheet for Semantic spoilers and Utility mode.
- * Drop in alongside css/scribbly-hl.css; override custom properties on :root to theme.
+/* scribbly-md standalone WCAG-AA stylesheet for Semantic extensions and Utility mode.
+ * Drop in alongside css/scribbly-hl.css; override --scribbly-* custom properties on :root to theme.
  */
 :root {
-  --color-surface-sunken: #f8fafc;
-  --color-surface-elevated: #ffffff;
-  --color-border-subtle: #e2e8f0;
-  --color-border-strong: #cbd5e1;
-  --color-text-primary: #0f172a;
-  --color-text-secondary: #334155;
-  --color-text-muted: #64748b;
-  --color-accent: #1d4ed8;
-  --color-accent-container: #dbeafe;
-  --color-on-accent-container: #1e3a8a;
-  --color-accent-border: #93c5fd;
+  --scribbly-surface: #f8fafc;
+  --scribbly-surface-elevated: #ffffff;
+  --scribbly-border: #e2e8f0;
+  --scribbly-border-strong: #cbd5e1;
+  --scribbly-text: #0f172a;
+  --scribbly-text-secondary: #334155;
+  --scribbly-text-muted: #64748b;
+  --scribbly-accent: #1d4ed8;
+  --scribbly-accent-bg: #dbeafe;
+  --scribbly-accent-fg: #1e3a8a;
+  --scribbly-accent-border: #93c5fd;
 
-  --scribbly-info: #1d4ed8;
+  --scribbly-note: #1d4ed8;
   --scribbly-tip: #047857;
+  --scribbly-important: #7c3aed;
   --scribbly-warning: #b45309;
-  --scribbly-danger: #b91c1c;
+  --scribbly-caution: #b91c1c;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-surface-sunken: #0f172a;
-    --color-surface-elevated: #1e293b;
-    --color-border-subtle: #334155;
-    --color-border-strong: #475569;
-    --color-text-primary: #f1f5f9;
-    --color-text-secondary: #cbd5e1;
-    --color-text-muted: #94a3b8;
-    --color-accent: #60a5fa;
-    --color-accent-container: #1e3a8a;
-    --color-on-accent-container: #dbeafe;
-    --color-accent-border: #3b82f6;
+    --scribbly-surface: #0f172a;
+    --scribbly-surface-elevated: #1e293b;
+    --scribbly-border: #334155;
+    --scribbly-border-strong: #475569;
+    --scribbly-text: #f1f5f9;
+    --scribbly-text-secondary: #cbd5e1;
+    --scribbly-text-muted: #94a3b8;
+    --scribbly-accent: #60a5fa;
+    --scribbly-accent-bg: #1e3a8a;
+    --scribbly-accent-fg: #dbeafe;
+    --scribbly-accent-border: #3b82f6;
 
-    --scribbly-info: #60a5fa;
+    --scribbly-note: #60a5fa;
     --scribbly-tip: #34d399;
+    --scribbly-important: #c4b5fd;
     --scribbly-warning: #fbbf24;
-    --scribbly-danger: #f87171;
+    --scribbly-caution: #f87171;
   }
 }
 
-/* GFM alert callouts (Utility .ui-prose-callout* + Semantic .markdown-alert*) */
-.ui-prose-callout,
+/* Headings & inline typography (Utility mode) */
+.scribbly-h1 { font-size: 1.25rem; font-weight: 700; color: var(--scribbly-text); margin: 1rem 0 0.5rem; }
+.scribbly-h2 { font-size: 1.125rem; font-weight: 700; color: var(--scribbly-text); margin: 0.875rem 0 0.5rem; }
+.scribbly-h3 { font-size: 1rem; font-weight: 600; color: var(--scribbly-text); margin: 0.75rem 0 0.375rem; }
+.scribbly-h4,
+.scribbly-h5 { font-size: 0.875rem; font-weight: 600; color: var(--scribbly-text-secondary); margin: 0.5rem 0 0.25rem; }
+.scribbly-h6 { font-size: 0.8125rem; font-weight: 500; color: var(--scribbly-text-secondary); margin: 0.375rem 0 0.25rem; }
+
+.scribbly-em { font-style: italic; color: var(--scribbly-text-secondary); }
+.scribbly-strong { font-weight: 700; color: var(--scribbly-text); }
+.scribbly-del { text-decoration: line-through; color: var(--scribbly-text-muted); }
+
+.scribbly-link {
+  color: var(--scribbly-accent);
+  font-weight: 500;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.scribbly-link:hover { text-decoration: underline; }
+
+.scribbly-mention {
+  color: var(--scribbly-text);
+  font-weight: 700;
+  text-decoration: none;
+}
+.scribbly-mention:hover {
+  color: var(--scribbly-accent);
+  text-decoration: underline;
+}
+
+.scribbly-inline-code {
+  padding: 0.125rem 0.375rem;
+  border: 1px solid var(--scribbly-border);
+  border-radius: 0.5rem;
+  background-color: var(--scribbly-surface-elevated);
+  color: var(--scribbly-accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8125rem;
+}
+
+.scribbly-hr {
+  margin: 0.75rem 0;
+  border: 0;
+  border-top: 1px solid var(--scribbly-border);
+}
+
+/* Blockquotes & Lists (Utility mode) */
+.scribbly-blockquote {
+  margin: 0.75rem 0;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--scribbly-border);
+  border-radius: 0.75rem;
+  background-color: var(--scribbly-surface);
+  color: var(--scribbly-text-secondary);
+}
+
+.scribbly-list {
+  margin: 0.5rem 0;
+  padding-left: 1.5rem;
+  color: var(--scribbly-text);
+}
+.scribbly-list-ul { list-style-type: disc; }
+.scribbly-list-ol { list-style-type: decimal; }
+.scribbly-list-item { margin: 0.25rem 0; }
+
+.scribbly-task-item {
+  list-style: none;
+  margin-left: -1rem;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+}
+
+.scribbly-task-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.2rem;
+  border: 1px solid var(--scribbly-border-strong);
+  border-radius: 9999px;
+  background-color: var(--scribbly-surface);
+  font-size: 0.75rem;
+  flex-shrink: 0;
+}
+
+.scribbly-task-checked .scribbly-task-box {
+  border-color: var(--scribbly-accent-border);
+  background-color: var(--scribbly-accent-bg);
+  color: var(--scribbly-accent-fg);
+}
+
+.scribbly-task-checked .scribbly-task-text {
+  text-decoration: line-through;
+  color: var(--scribbly-text-muted);
+}
+
+/* Tables (Utility mode, strictly non-rounded) */
+.scribbly-table-wrap {
+  margin: 1rem 0;
+  overflow-x: auto;
+}
+
+.scribbly-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--scribbly-border);
+  color: var(--scribbly-text);
+  font-size: 0.875rem;
+}
+
+.scribbly-thead-row {
+  background-color: var(--scribbly-surface-elevated);
+  border-bottom: 1px solid var(--scribbly-border-strong);
+}
+
+.scribbly-tr {
+  border-bottom: 1px solid var(--scribbly-border);
+}
+
+.scribbly-th {
+  padding: 0.625rem 1rem;
+  font-weight: 600;
+  color: var(--scribbly-text);
+}
+
+.scribbly-td {
+  padding: 0.5rem 1rem;
+}
+
+.scribbly-align-left { text-align: left; }
+.scribbly-align-center { text-align: center; }
+.scribbly-align-right { text-align: right; }
+
+/* Footnotes (Utility mode) */
+.scribbly-footnote-ref {
+  color: var(--scribbly-accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.scribbly-footnote-def {
+  margin-top: 0.75rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--scribbly-border);
+  color: var(--scribbly-text-secondary);
+  font-size: 0.75rem;
+}
+
+/* GFM Alert Callouts (Utility .scribbly-callout* + Semantic GitHub .markdown-alert*) */
+.scribbly-callout,
 .markdown-alert {
   margin: 1rem 0;
   padding: 0.75rem 1rem;
-  border-left: 4px solid var(--scribbly-info);
+  border-left: 4px solid var(--scribbly-note);
   border-radius: 0.75rem;
-  background-color: var(--color-surface-sunken);
-  color: var(--color-text-primary);
+  background-color: var(--scribbly-surface);
+  color: var(--scribbly-text);
 }
 
-.ui-prose-callout-title,
+.scribbly-callout-title,
 .markdown-alert-title {
   margin: 0 0 0.25rem;
   font-size: 0.8125rem;
   font-weight: 700;
   letter-spacing: 0.02em;
-  color: var(--scribbly-info);
+  color: var(--scribbly-note);
 }
 
-.ui-prose-callout-info,
-.markdown-alert-info {
-  border-left-color: var(--scribbly-info);
-}
-.ui-prose-callout-info .ui-prose-callout-title,
-.markdown-alert-info .markdown-alert-title {
-  color: var(--scribbly-info);
-}
+.scribbly-callout-note,
+.markdown-alert-note { border-left-color: var(--scribbly-note); }
+.scribbly-callout-note .scribbly-callout-title,
+.markdown-alert-note .markdown-alert-title { color: var(--scribbly-note); }
 
-.ui-prose-callout-tip,
-.markdown-alert-tip {
-  border-left-color: var(--scribbly-tip);
-}
-.ui-prose-callout-tip .ui-prose-callout-title,
-.markdown-alert-tip .markdown-alert-title {
-  color: var(--scribbly-tip);
-}
+.scribbly-callout-tip,
+.markdown-alert-tip { border-left-color: var(--scribbly-tip); }
+.scribbly-callout-tip .scribbly-callout-title,
+.markdown-alert-tip .markdown-alert-title { color: var(--scribbly-tip); }
 
-.ui-prose-callout-warning,
-.markdown-alert-warning {
-  border-left-color: var(--scribbly-warning);
-}
-.ui-prose-callout-warning .ui-prose-callout-title,
-.markdown-alert-warning .markdown-alert-title {
-  color: var(--scribbly-warning);
-}
+.scribbly-callout-important,
+.markdown-alert-important { border-left-color: var(--scribbly-important); }
+.scribbly-callout-important .scribbly-callout-title,
+.markdown-alert-important .markdown-alert-title { color: var(--scribbly-important); }
 
-.ui-prose-callout-danger,
-.markdown-alert-danger {
-  border-left-color: var(--scribbly-danger);
-}
-.ui-prose-callout-danger .ui-prose-callout-title,
-.markdown-alert-danger .markdown-alert-title {
-  color: var(--scribbly-danger);
-}
+.scribbly-callout-warning,
+.markdown-alert-warning { border-left-color: var(--scribbly-warning); }
+.scribbly-callout-warning .scribbly-callout-title,
+.markdown-alert-warning .markdown-alert-title { color: var(--scribbly-warning); }
 
-/* Inline spoilers (Utility button + Semantic span) */
-.ui-spoiler,
-.scribbly-spoiler {
+.scribbly-callout-caution,
+.markdown-alert-caution { border-left-color: var(--scribbly-caution); }
+.scribbly-callout-caution .scribbly-callout-title,
+.markdown-alert-caution .markdown-alert-title { color: var(--scribbly-caution); }
+
+/* Inline Spoilers (Utility button + Semantic span) */
+.scribbly-spoiler,
+.scribbly-spoiler-btn {
   display: inline;
-  padding: 0.05em 0.3em;
+  padding: 0.05em 0.35em;
   border: 0;
   border-radius: 0.25rem;
-  background-color: var(--color-text-primary);
+  background-color: var(--scribbly-text);
   color: transparent;
   font: inherit;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
 
-.ui-spoiler:focus-visible,
-.scribbly-spoiler:focus-visible {
-  outline: 2px solid var(--color-accent);
+.scribbly-spoiler:focus-visible,
+.scribbly-spoiler-btn:focus-visible {
+  outline: 2px solid var(--scribbly-accent);
   outline-offset: 2px;
 }
 
-.ui-spoiler[aria-expanded="true"],
-.scribbly-spoiler[aria-expanded="true"] {
-  background-color: var(--color-surface-sunken);
-  color: var(--color-text-primary);
+.scribbly-spoiler[aria-expanded="true"],
+.scribbly-spoiler-btn[aria-expanded="true"] {
+  background-color: var(--scribbly-surface);
+  color: var(--scribbly-text);
 }
 
-/* Code block container (Utility mode) */
-.code-block-container {
+/* Code Block Container (Utility mode) */
+.scribbly-code {
   margin: 1rem 0;
   overflow: hidden;
-  border: 1px solid var(--color-border-subtle);
+  border: 1px solid var(--scribbly-border);
   border-radius: 1rem;
-  background-color: var(--color-surface-sunken);
-  color: var(--color-text-primary);
+  background-color: var(--scribbly-surface);
+  color: var(--scribbly-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.8125rem;
 }
 
-.code-block-header {
+.scribbly-code-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0.375rem 1rem;
-  border-bottom: 1px solid var(--color-border-subtle);
-  background-color: var(--color-surface-elevated);
-  color: var(--color-text-secondary);
+  border-bottom: 1px solid var(--scribbly-border);
+  background-color: var(--scribbly-surface-elevated);
+  color: var(--scribbly-text-secondary);
   font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -150,33 +291,100 @@
   user-select: none;
 }
 
-.code-block-container pre {
+.scribbly-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: normal;
+  cursor: pointer;
+}
+.scribbly-copy-btn:hover { color: var(--scribbly-text); }
+
+.scribbly-copy-icon,
+.scribbly-check-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+.scribbly-check-icon {
+  display: none;
+  color: var(--scribbly-accent);
+}
+
+.scribbly-code-pre {
   margin: 0;
   padding: 0.875rem 1rem;
   overflow-x: auto;
   line-height: 1.5;
 }
 
-/* Standalone embeds (Utility mode) */
-.ui-youtube-embed {
-  width: 100%;
-  max-width: 36rem;
+/* Images & Standalone Embeds */
+.scribbly-figure {
   margin: 0.75rem 0;
-  overflow: hidden;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 1rem;
-  background-color: var(--color-surface-sunken);
 }
 
-.ui-youtube-embed iframe {
+.scribbly-image-link {
+  display: inline-block;
+  overflow: hidden;
+  border: 1px solid var(--scribbly-border);
+  border-radius: 1rem;
+  background-color: var(--scribbly-surface);
+}
+
+.scribbly-image {
+  display: block;
+  max-height: 24rem;
+  max-width: 100%;
+  width: auto;
+  object-fit: contain;
+}
+
+.scribbly-image-external {
+  margin: 0.5rem 0;
+  border: 1px solid var(--scribbly-border);
+  border-radius: 0.75rem;
+}
+
+.scribbly-embed {
+  width: 100%;
+  margin: 0.75rem 0;
+}
+
+.scribbly-embed-youtube {
+  max-width: 36rem;
+  overflow: hidden;
+  border: 1px solid var(--scribbly-border);
+  border-radius: 1rem;
+  background-color: var(--scribbly-surface);
+}
+
+.scribbly-embed-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+}
+
+.scribbly-embed-youtube iframe {
   display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
   border: 0;
 }
 
-.ui-x-embed {
-  width: 100%;
+.scribbly-embed-x {
   max-width: 32rem;
-  margin: 0.75rem 0;
 }
+
+.scribbly-embed-link {
+  color: var(--scribbly-accent);
+  font-size: 0.75rem;
+  text-decoration: none;
+}
+.scribbly-embed-link:hover { text-decoration: underline; }

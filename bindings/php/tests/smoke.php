@@ -19,26 +19,30 @@ function assertTrue(bool $cond, string $msg): void
 assertTrue(Markdown::isAvailable(), 'scribbly-md FFI loaded (' . (Markdown::resolvedLibraryPath() ?? 'none') . ')');
 assertTrue(Markdown::abiVersion() === Markdown::ABI_VERSION && Markdown::ABI_VERSION === 5, 'ABI version === 5');
 
-$md = "# Guide\n\n> [!TIP]\n> Fast **Rust** Markdown :fire: ||secret||\n\n## Code\n\n```rust\nfn main() { println!(\"ok\"); }\n```\n";
+$md = "# Guide\n\n> [!TIP]\n> Fast **Rust** Markdown :fire: ||secret||\n\n> [!CAUTION]\n> Watch edges.\n\n## Code\n\n```rust\nfn main() { println!(\"ok\"); }\n```\n";
 $semanticDefault = Markdown::render($md);
 assertTrue(
     is_string($semanticDefault)
     && str_contains($semanticDefault, '<h1 id="guide">Guide</h1>')
     && str_contains($semanticDefault, 'markdown-alert-tip')
+    && str_contains($semanticDefault, 'markdown-alert-caution')
     && str_contains($semanticDefault, 'class="scribbly-spoiler"')
     && str_contains($semanticDefault, 'scribbly-hl-kw')
-    && !str_contains($semanticDefault, 'ui-prose-callout-tip'),
-    'render() defaults to semantic HTML5 with anchors, GFM alert, spoiler, and syntax highlight tokens'
+    && !str_contains($semanticDefault, 'scribbly-callout-tip'),
+    'render() defaults to semantic HTML5 with anchors, exact GFM alerts, spoiler, and syntax highlight tokens'
 );
 
 $utilityHtml = Markdown::render($md, ['output_style' => 'utility']);
 assertTrue(
     is_string($utilityHtml)
-    && str_contains($utilityHtml, 'ui-prose-callout-tip')
-    && str_contains($utilityHtml, 'class="ui-spoiler"')
-    && str_contains($utilityHtml, 'code-block-container')
-    && str_contains($utilityHtml, 'scribbly-hl-kw'),
-    'render() utility opt-in emitted callout, spoiler button, and code-block container'
+    && str_contains($utilityHtml, 'scribbly-callout-tip')
+    && str_contains($utilityHtml, 'scribbly-callout-caution')
+    && str_contains($utilityHtml, 'class="scribbly-spoiler-btn"')
+    && str_contains($utilityHtml, 'class="scribbly-code"')
+    && str_contains($utilityHtml, 'scribbly-hl-kw')
+    && !str_contains($utilityHtml, 'rounded-3xl')
+    && !str_contains($utilityHtml, 'class="ui-'),
+    'render() utility opt-in emitted self-contained scribbly-* callout, spoiler button, and code container'
 );
 
 $plainFeaturesOff = Markdown::render('||hidden|| :fire:', ['spoilers' => false, 'emoji_shortcodes' => false]);

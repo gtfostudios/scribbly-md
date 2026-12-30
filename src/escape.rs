@@ -308,9 +308,18 @@ mod tests {
         assert_eq!(out, "https://example.org/a%20b&amp;c&#039;d%3Ce%3E");
 
         let allow = vec!["cdn.Example.COM".to_string(), ".example.org".to_string()];
-        assert!(is_allowed_image_host("https://CDN.example.com/a.png", &allow));
-        assert!(is_allowed_image_host("https://img.EXAMPLE.ORG/b.png", &allow));
+        assert!(is_allowed_image_host(
+            "https://CDN.example.com/a.png",
+            &allow
+        ));
+        assert!(is_allowed_image_host(
+            "https://img.EXAMPLE.ORG/b.png",
+            &allow
+        ));
         assert!(is_allowed_image_host("https://example.org/b.png", &allow));
-        assert!(!is_allowed_image_host("https://evil-example.org/b.png", &allow));
+        assert!(!is_allowed_image_host(
+            "https://evil-example.org/b.png",
+            &allow
+        ));
     }
 }

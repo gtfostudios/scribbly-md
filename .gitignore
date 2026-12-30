@@ -7,6 +7,7 @@ local/
 local-tests/
 *.local.toml
 *.local.json
+.zing-lib.toml
 
 # PHP Composer vendor directory (if installed locally in bindings/php)
 bindings/php/vendor/

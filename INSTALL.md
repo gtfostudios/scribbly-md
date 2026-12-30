@@ -30,7 +30,7 @@ Add `scribbly-md` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-scribbly-md = { git = "https://github.com/gtfostudios/scribbly-md", tag = "v0.5.0" }
+scribbly-md = { git = "https://github.com/gtfostudios/scribbly-md", tag = "v0.6.0" }
 ```
 
 ## 3. PHP 8.2+ FFI Integration (`bindings/php/`)
@@ -57,7 +57,7 @@ Keep `ffi.enable = preload` in `php.ini` so arbitrary runtime `FFI::cdef()` stay
 
 ## 4. Reference CSS (`css/scribbly-hl.css` & `css/scribbly-prose.css`)
 
-Include [`css/scribbly-hl.css`](css/scribbly-hl.css) to style syntax-highlighting tokens (`.scribbly-hl-kw`, `.scribbly-hl-str`, `.scribbly-hl-com`, `.scribbly-hl-num`, `.scribbly-hl-fn`, `.scribbly-hl-type`, and `.scribbly-hl-attr`) with zero client JavaScript. If you opt into `output_style: 'utility'` (or want default light/dark styling for `.scribbly-spoiler`), also include [`css/scribbly-prose.css`](css/scribbly-prose.css), which defines WCAG-AA custom properties (`--color-surface-*`, `--color-border-*`, `--color-text-*`, `--color-accent*`) and styles for `.ui-prose-callout*`, `.ui-spoiler`, `.scribbly-spoiler`, `.code-block-container`, `.ui-youtube-embed`, and `.ui-x-embed`.
+Include [`css/scribbly-hl.css`](css/scribbly-hl.css) to style syntax-highlighting tokens (`.scribbly-hl-kw`, `.scribbly-hl-str`, `.scribbly-hl-com`, `.scribbly-hl-num`, `.scribbly-hl-fn`, `.scribbly-hl-type`, and `.scribbly-hl-attr`) with zero client JavaScript. If you opt into `output_style: 'utility'` (or want default light/dark styling for `.scribbly-spoiler`, `.scribbly-embed-*`, and `.markdown-alert-*`), also include [`css/scribbly-prose.css`](css/scribbly-prose.css), which defines standalone WCAG-AA `--scribbly-*` custom properties and styles every `.scribbly-*` element with zero CSS framework dependencies.
 
 ## 5. WebAssembly (`wasm32-unknown-unknown` + SIMD128)
 

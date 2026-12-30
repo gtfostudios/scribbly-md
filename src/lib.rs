@@ -640,11 +640,11 @@ mod tests {
         let html = render_utility(md);
         assert!(html.contains(">x | y<"));
         assert!(!html.contains("x \\| y"));
-        assert!(html.contains("<div class=\"overflow-x-auto my-4\">"));
-        assert!(html.contains("<table class=\"min-w-full"));
+        assert!(html.contains("<div class=\"scribbly-table-wrap\">"));
+        assert!(html.contains("<table class=\"scribbly-table\">"));
         assert!(!html.contains("<table class=\"rounded"));
-        assert!(html.contains("text-left"));
-        assert!(html.contains("text-right"));
+        assert!(html.contains("scribbly-align-left"));
+        assert!(html.contains("scribbly-align-right"));
         assert_eq!(html.matches("<td ").count(), 2);
         assert!(html.contains("a | b"));
         assert!(html.contains("c | d"));
@@ -662,18 +662,44 @@ mod tests {
         let html = render_utility(md);
         assert!(html.matches("<ul ").count() >= 3);
         assert!(html.contains("&#10003;"));
-        assert!(html.contains("line-through text-text-muted"));
+        assert!(html.contains("scribbly-task-checked"));
         assert!(html.matches("<blockquote ").count() >= 2);
     }
 
     #[test]
     fn gfm_alert_callouts_render_asides() {
-        let md = "> [!TIP]\n> Preload `libscribbly_md.so` for 10x speed.\n\n> [!WARNING]\n> Check AppArmor.";
-        let html = render_utility(md);
-        assert!(html.contains("ui-prose-callout ui-prose-callout-tip"));
-        assert!(html.contains("<div class=\"ui-prose-callout-title\">Tip</div>"));
-        assert!(html.contains("ui-prose-callout ui-prose-callout-warning"));
-        assert!(html.contains("<div class=\"ui-prose-callout-title\">Warning</div>"));
+        let md = concat!(
+            "> [!NOTE]\n> Note body.\n\n",
+            "> [!TIP]\n> Preload `libscribbly_md.so` for 10x speed.\n\n",
+            "> [!IMPORTANT]\n> Key detail.\n\n",
+            "> [!WARNING]\n> Check AppArmor.\n\n",
+            "> [!CAUTION]\n> Breaking change."
+        );
+        let util = render_utility(md);
+        for (variant, label) in [
+            ("note", "Note"),
+            ("tip", "Tip"),
+            ("important", "Important"),
+            ("warning", "Warning"),
+            ("caution", "Caution"),
+        ] {
+            assert!(util.contains(&format!("scribbly-callout scribbly-callout-{variant}")));
+            assert!(util.contains(&format!(
+                "<div class=\"scribbly-callout-title\">{label}</div>"
+            )));
+        }
+
+        let sem = render_default(md);
+        for (variant, label) in [
+            ("note", "Note"),
+            ("tip", "Tip"),
+            ("important", "Important"),
+            ("warning", "Warning"),
+            ("caution", "Caution"),
+        ] {
+            assert!(sem.contains(&format!("markdown-alert markdown-alert-{variant}")));
+            assert!(sem.contains(&format!("<p class=\"markdown-alert-title\">{label}</p>")));
+        }
     }
 
     #[test]
@@ -689,8 +715,11 @@ mod tests {
     fn rich_formatting_inside_spoilers() {
         let md = "Watch out: ||**Rust** wins by *42*|| and ||plain spoiler|| and ||unclosed";
         let util_html = render_utility(md);
-        assert_eq!(util_html.matches("data-spoiler-toggle=\"true\"").count(), 2);
-        assert!(util_html.contains("<strong class=\"font-bold text-text-primary\">Rust</strong>"));
+        assert_eq!(
+            util_html.matches("data-scribbly-spoiler=\"true\"").count(),
+            2
+        );
+        assert!(util_html.contains("<strong class=\"scribbly-strong\">Rust</strong>"));
         assert!(util_html.contains("||unclosed"));
 
         let sem_html = render_default(md);
@@ -708,7 +737,7 @@ mod tests {
         assert!(!dangling_sem.contains("</button>"));
 
         let dangling_util = render_utility("||**bold** [x ||](https://example.org)");
-        assert!(dangling_util.contains("data-spoiler-toggle=\"true\""));
+        assert!(dangling_util.contains("data-scribbly-spoiler=\"true\""));
         assert!(dangling_util.contains("</span></button></p>"));
     }
 
@@ -778,7 +807,7 @@ mod tests {
     fn code_blocks_cpp_tilde_and_mermaid() {
         let md = "```c++\nint x = 1;\n```\n\n~~~rust\nfn main() {}\n~~~\n\n```mermaid\nflowchart LR\nA-->B\n```";
         let html = render_utility(md);
-        assert_eq!(html.matches("code-block-container").count(), 2);
+        assert_eq!(html.matches("class=\"scribbly-code\"").count(), 2);
         assert!(html.contains("language-cpp"));
         assert!(html.contains(">c++<"));
         assert!(html.contains("<pre class=\"mermaid\">flowchart LR\nA--&gt;B</pre>"));
@@ -799,10 +828,10 @@ mod tests {
         );
         let md = "Hi @Alice :fire: ||secret :heart_eyes:|| and `@Alice :fire: ||nope||`";
         let html = render_markdown(md, &opts);
-        assert_eq!(html.matches("data-mention-user=\"Alice\"").count(), 1);
+        assert_eq!(html.matches("data-scribbly-mention=\"Alice\"").count(), 1);
         assert!(html.contains("🔥"));
         assert!(html.contains("😍"));
-        assert!(html.contains("data-spoiler-toggle=\"true\""));
+        assert!(html.contains("data-scribbly-spoiler=\"true\""));
         assert!(html.contains("@Alice :fire: ||nope||"));
     }
 
@@ -825,30 +854,35 @@ mod tests {
             ..RenderOptions::chat()
         };
         let html = render_markdown(md, &util_opts);
-        assert!(html.contains("<figure class=\"my-3\"><a href=\"/uploads/42.png\" data-lightbox-src=\"/uploads/42.png\" data-lightbox-alt=\"Chart\""));
+        assert!(html.contains("<figure class=\"scribbly-figure\"><a href=\"/uploads/42.png\" class=\"scribbly-image-link\" data-scribbly-lightbox-src=\"/uploads/42.png\" data-scribbly-lightbox-alt=\"Chart\""));
         assert!(html.contains("title=\"Q4 Chart\""));
         assert!(!html.contains("secret.png"));
         assert!(!html.contains("evil.example"));
         assert!(!html.contains("foo\\bar.png"));
         assert!(!html.contains("/other/42.png"));
-        assert!(html.contains("data-youtube-id=\"dQw4w9WgXcQ\""));
-        assert!(html.contains("data-x-embed=\"true\""));
+        assert!(html.contains("data-scribbly-youtube=\"dQw4w9WgXcQ\""));
+        assert!(html.contains("data-scribbly-x=\"true\""));
         assert!(!html.contains("href=\"action:"));
+        // Verify zero CSS-framework utility class residue
+        assert!(!html.contains("rounded-3xl"));
+        assert!(!html.contains("class=\"ui-"));
 
         let sem_opts = RenderOptions {
             output_style: OutputStyle::Semantic,
+            auto_embeds: true,
             allow_local_images: true,
             local_image_prefixes: vec!["/uploads/".to_string()],
             ..RenderOptions::default()
         };
         let sem_html = render_markdown(
-            "![Chart](/uploads/42.png \"Q4 Chart\")\n\n![Blocked](/other/pic.png)",
+            "![Chart](/uploads/42.png \"Q4 Chart\")\n\n![Blocked](/other/pic.png)\n\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ",
             &sem_opts,
         );
         assert!(sem_html.contains(
             "<img src=\"/uploads/42.png\" alt=\"Chart\" title=\"Q4 Chart\" loading=\"lazy\">"
         ));
-        assert!(!sem_html.contains("<figure"));
+        assert!(sem_html.contains("<figure class=\"scribbly-embed scribbly-embed-youtube\" data-scribbly-youtube=\"dQw4w9WgXcQ\"><iframe "));
+        assert!(!sem_html.contains("scribbly-embed-frame"));
         assert!(!sem_html.contains("/other/pic.png"));
 
         let ext_opts = RenderOptions {
@@ -1027,7 +1061,7 @@ mod tests {
                 && html.contains("<dd>Definition body</dd>")
         );
         assert!(html.contains("<pre><code class=\"language-rust\">"));
-        assert!(!html.contains("code-block-container"));
+        assert!(!html.contains("scribbly-code"));
     }
 
     #[cfg(target_os = "linux")]
@@ -1156,9 +1190,9 @@ mod tests {
             assert_eq!(res.err, 0);
             let out =
                 std::str::from_utf8(slice::from_raw_parts(res.ptr.cast::<u8>(), res.len)).unwrap();
-            assert!(out.contains("data-lightbox-src=\"/pic.png\""));
+            assert!(out.contains("data-scribbly-lightbox-src=\"/pic.png\""));
             assert!(out.contains("title=\"Cap\""));
-            assert!(out.contains("data-spoiler-toggle=\"true\""));
+            assert!(out.contains("data-scribbly-spoiler=\"true\""));
             assert!(out.contains("🚀"));
             scribbly_md_free(res.ptr, res.len);
         }

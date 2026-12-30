@@ -15,11 +15,11 @@ For zero-overhead PHP-FPM preloading (recommended in production so `ffi.enable =
 2. Add `-d ffi.preload=/etc/php/8.5/scribbly_md_preload.h` to your `php-fpm` unit or `php.ini`.
 3. `Scribbly\Md\Markdown` automatically resolves `FFI::scope('scribbly_md')` first before falling back to `FFI::cdef()`.
 
-## Defaults (`v0.5.0`)
+## Defaults (`v0.6.0`)
 
 `Markdown::render($md)` uses the zero-JSON `scribbly_md_render_flags` bitmask fast path with Practical GFM + Docs defaults:
 
-- `output_style`: `'semantic'` (pass `'utility'` for styled callout/code/embed markup paired with `css/scribbly-prose.css`)
+- `output_style`: `'semantic'` (pass `'utility'` for standalone `.scribbly-*` markup paired with `css/scribbly-prose.css`)
 - `soft_breaks`: `false`
 - `auto_embeds`: `false`
 - `autolink_urls`: `true`

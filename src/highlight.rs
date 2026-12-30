@@ -717,13 +717,31 @@ fn is_keyword(lang: Lang, word: &[u8]) -> bool {
             3 => matches!(word, b"use" | b"for" | b"try" | b"new" | b"int"),
             4 => matches!(
                 word,
-                b"enum" | b"else" | b"case" | b"echo" | b"true" | b"null" | b"bool" | b"void"
+                b"enum"
+                    | b"else"
+                    | b"case"
+                    | b"echo"
+                    | b"true"
+                    | b"null"
+                    | b"bool"
+                    | b"void"
                     | b"self"
             ),
             5 => matches!(
                 word,
-                b"class" | b"trait" | b"final" | b"const" | b"match" | b"while" | b"break"
-                    | b"catch" | b"throw" | b"false" | b"array" | b"float" | b"mixed"
+                b"class"
+                    | b"trait"
+                    | b"final"
+                    | b"const"
+                    | b"match"
+                    | b"while"
+                    | b"break"
+                    | b"catch"
+                    | b"throw"
+                    | b"false"
+                    | b"array"
+                    | b"float"
+                    | b"mixed"
             ),
             6 => matches!(
                 word,
@@ -743,18 +761,52 @@ fn is_keyword(lang: Lang, word: &[u8]) -> bool {
             2 => matches!(word, b"fn" | b"in" | b"if" | b"as" | b"u8" | b"Ok"),
             3 => matches!(
                 word,
-                b"pub" | b"let" | b"mut" | b"for" | b"use" | b"mod" | b"ref" | b"Err" | b"u16"
-                    | b"u32" | b"u64" | b"i32" | b"i64" | b"f32" | b"f64" | b"str"
+                b"pub"
+                    | b"let"
+                    | b"mut"
+                    | b"for"
+                    | b"use"
+                    | b"mod"
+                    | b"ref"
+                    | b"Err"
+                    | b"u16"
+                    | b"u32"
+                    | b"u64"
+                    | b"i32"
+                    | b"i64"
+                    | b"f32"
+                    | b"f64"
+                    | b"str"
             ),
             4 => matches!(
                 word,
-                b"enum" | b"impl" | b"loop" | b"else" | b"self" | b"Self" | b"type" | b"move"
-                    | b"true" | b"Some" | b"None" | b"bool"
+                b"enum"
+                    | b"impl"
+                    | b"loop"
+                    | b"else"
+                    | b"self"
+                    | b"Self"
+                    | b"type"
+                    | b"move"
+                    | b"true"
+                    | b"Some"
+                    | b"None"
+                    | b"bool"
             ),
             5 => matches!(
                 word,
-                b"const" | b"trait" | b"while" | b"match" | b"break" | b"crate" | b"super"
-                    | b"where" | b"async" | b"await" | b"false" | b"usize"
+                b"const"
+                    | b"trait"
+                    | b"while"
+                    | b"match"
+                    | b"break"
+                    | b"crate"
+                    | b"super"
+                    | b"where"
+                    | b"async"
+                    | b"await"
+                    | b"false"
+                    | b"usize"
             ),
             6 => matches!(
                 word,
@@ -772,8 +824,15 @@ fn is_keyword(lang: Lang, word: &[u8]) -> bool {
             ),
             5 => matches!(
                 word,
-                b"const" | b"while" | b"break" | b"catch" | b"throw" | b"class" | b"async"
-                    | b"await" | b"false"
+                b"const"
+                    | b"while"
+                    | b"break"
+                    | b"catch"
+                    | b"throw"
+                    | b"class"
+                    | b"async"
+                    | b"await"
+                    | b"false"
             ),
             6 => matches!(
                 word,
@@ -802,18 +861,46 @@ fn is_keyword(lang: Lang, word: &[u8]) -> bool {
                 ),
                 4 => matches!(
                     up,
-                    b"FROM" | b"INTO" | b"DROP" | b"JOIN" | b"LEFT" | b"NULL" | b"DESC" | b"CASE"
-                        | b"WHEN" | b"THEN" | b"ELSE" | b"TEXT" | b"TRUE"
+                    b"FROM"
+                        | b"INTO"
+                        | b"DROP"
+                        | b"JOIN"
+                        | b"LEFT"
+                        | b"NULL"
+                        | b"DESC"
+                        | b"CASE"
+                        | b"WHEN"
+                        | b"THEN"
+                        | b"ELSE"
+                        | b"TEXT"
+                        | b"TRUE"
                 ),
                 5 => matches!(
                     up,
-                    b"WHERE" | b"ALTER" | b"TABLE" | b"INDEX" | b"RIGHT" | b"INNER" | b"OUTER"
-                        | b"ORDER" | b"GROUP" | b"LIMIT" | b"UNION" | b"FALSE"
+                    b"WHERE"
+                        | b"ALTER"
+                        | b"TABLE"
+                        | b"INDEX"
+                        | b"RIGHT"
+                        | b"INNER"
+                        | b"OUTER"
+                        | b"ORDER"
+                        | b"GROUP"
+                        | b"LIMIT"
+                        | b"UNION"
+                        | b"FALSE"
                 ),
                 6 => matches!(
                     up,
-                    b"SELECT" | b"INSERT" | b"VALUES" | b"UPDATE" | b"DELETE" | b"CREATE"
-                        | b"HAVING" | b"OFFSET" | b"BIGINT"
+                    b"SELECT"
+                        | b"INSERT"
+                        | b"VALUES"
+                        | b"UPDATE"
+                        | b"DELETE"
+                        | b"CREATE"
+                        | b"HAVING"
+                        | b"OFFSET"
+                        | b"BIGINT"
                 ),
                 7 => matches!(up, b"PRIMARY" | b"DEFAULT" | b"VARCHAR" | b"TINYINT"),
                 8 => matches!(up, b"DISTINCT" | b"DATETIME"),
@@ -826,8 +913,16 @@ fn is_keyword(lang: Lang, word: &[u8]) -> bool {
             3 => matches!(word, b"for" | b"set"),
             4 => matches!(
                 word,
-                b"then" | b"else" | b"elif" | b"done" | b"case" | b"esac" | b"exit" | b"echo"
-                    | b"sudo" | b"true"
+                b"then"
+                    | b"else"
+                    | b"elif"
+                    | b"done"
+                    | b"case"
+                    | b"esac"
+                    | b"exit"
+                    | b"echo"
+                    | b"sudo"
+                    | b"true"
             ),
             5 => matches!(word, b"while" | b"local" | b"false"),
             6 => matches!(word, b"export" | b"return"),
@@ -843,7 +938,13 @@ fn is_keyword(lang: Lang, word: &[u8]) -> bool {
             ),
             5 => matches!(
                 word,
-                b"class" | b"while" | b"break" | b"raise" | b"yield" | b"async" | b"await"
+                b"class"
+                    | b"while"
+                    | b"break"
+                    | b"raise"
+                    | b"yield"
+                    | b"async"
+                    | b"await"
                     | b"False"
             ),
             6 => matches!(word, b"return" | b"except" | b"import" | b"lambda"),
@@ -856,27 +957,45 @@ fn is_keyword(lang: Lang, word: &[u8]) -> bool {
             3 => matches!(word, b"int" | b"for" | b"new" | b"var" | b"val" | b"fun"),
             4 => matches!(
                 word,
-                b"long" | b"char" | b"void" | b"bool" | b"auto" | b"enum" | b"else" | b"case"
-                    | b"true" | b"func"
+                b"long"
+                    | b"char"
+                    | b"void"
+                    | b"bool"
+                    | b"auto"
+                    | b"enum"
+                    | b"else"
+                    | b"case"
+                    | b"true"
+                    | b"func"
             ),
             5 => matches!(
                 word,
-                b"short" | b"float" | b"const" | b"class" | b"using" | b"while" | b"break"
-                    | b"false" | b"final"
+                b"short"
+                    | b"float"
+                    | b"const"
+                    | b"class"
+                    | b"using"
+                    | b"while"
+                    | b"break"
+                    | b"false"
+                    | b"final"
             ),
             6 => matches!(
                 word,
-                b"double" | b"static" | b"struct" | b"public" | b"return" | b"switch" | b"delete"
+                b"double"
+                    | b"static"
+                    | b"struct"
+                    | b"public"
+                    | b"return"
+                    | b"switch"
+                    | b"delete"
                     | b"import"
             ),
             7 => matches!(
                 word,
                 b"private" | b"virtual" | b"default" | b"nullptr" | b"package"
             ),
-            8 => matches!(
-                word,
-                b"template" | b"typename" | b"override" | b"continue"
-            ),
+            8 => matches!(word, b"template" | b"typename" | b"override" | b"continue"),
             9 => matches!(word, b"namespace" | b"protected"),
             _ => false,
         },

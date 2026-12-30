@@ -144,7 +144,12 @@ pub fn normalize_markdown(input: &str) -> String {
                     in_fence = true;
                     fence_char = fc;
                     fence_len = run;
-                    push_line(&mut out, &mut has_content, &mut pending_blank, line.trim_end());
+                    push_line(
+                        &mut out,
+                        &mut has_content,
+                        &mut pending_blank,
+                        line.trim_end(),
+                    );
                     i += 1;
                     continue;
                 } else if fc == fence_char
@@ -152,7 +157,12 @@ pub fn normalize_markdown(input: &str) -> String {
                     && trimmed_start[run..].trim().is_empty()
                 {
                     in_fence = false;
-                    push_line(&mut out, &mut has_content, &mut pending_blank, line.trim_end());
+                    push_line(
+                        &mut out,
+                        &mut has_content,
+                        &mut pending_blank,
+                        line.trim_end(),
+                    );
                     i += 1;
                     continue;
                 }
@@ -346,27 +356,25 @@ fn repair_table_block(
         col_count = col_count.max(r.len());
     }
 
-    let write_row = |out: &mut String,
-                     has_content: &mut bool,
-                     pending_blank: &mut bool,
-                     cells: &[&str]| {
-        if *has_content {
-            out.push('\n');
-            if *pending_blank {
+    let write_row =
+        |out: &mut String, has_content: &mut bool, pending_blank: &mut bool, cells: &[&str]| {
+            if *has_content {
                 out.push('\n');
-                *pending_blank = false;
+                if *pending_blank {
+                    out.push('\n');
+                    *pending_blank = false;
+                }
             }
-        }
-        out.push('|');
-        for c in 0..col_count {
-            out.push(' ');
-            if let Some(&cell) = cells.get(c) {
-                out.push_str(cell);
+            out.push('|');
+            for c in 0..col_count {
+                out.push(' ');
+                if let Some(&cell) = cells.get(c) {
+                    out.push_str(cell);
+                }
+                out.push_str(" |");
             }
-            out.push_str(" |");
-        }
-        *has_content = true;
-    };
+            *has_content = true;
+        };
 
     write_row(out, has_content, pending_blank, &header_cells);
 

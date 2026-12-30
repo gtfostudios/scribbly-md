@@ -15,7 +15,7 @@ use crate::{OutputStyle, RenderOptions};
 pub const SPOILER_OPEN_SEMANTIC_HTML: &str =
     "<span class=\"scribbly-spoiler\" role=\"button\" tabindex=\"0\" aria-expanded=\"false\">";
 pub const SPOILER_CLOSE_SEMANTIC_HTML: &str = "</span>";
-pub const SPOILER_OPEN_UTILITY_HTML: &str = "<button type=\"button\" class=\"ui-spoiler\" data-spoiler-toggle=\"true\" aria-expanded=\"false\" aria-label=\"Reveal spoiler\" data-tooltip=\"Reveal spoiler\"><span class=\"ui-spoiler-text\">";
+pub const SPOILER_OPEN_UTILITY_HTML: &str = "<button type=\"button\" class=\"scribbly-spoiler-btn\" data-scribbly-spoiler=\"true\" aria-expanded=\"false\" aria-label=\"Reveal spoiler\"><span class=\"scribbly-spoiler-text\">";
 pub const SPOILER_CLOSE_UTILITY_HTML: &str = "</span></button>";
 
 /// Document-level SIMD pre-scan hints so events skip triggers proven absent from the whole doc.
@@ -145,7 +145,13 @@ fn scan_segment(
         let b = bytes[i];
 
         // 1. Inline spoiler delimiter: `||`
-        if b == b'|' && allow_spoilers && hints.has_spoilers && !in_link && i + 1 < len && bytes[i + 1] == b'|' {
+        if b == b'|'
+            && allow_spoilers
+            && hints.has_spoilers
+            && !in_link
+            && i + 1 < len
+            && bytes[i + 1] == b'|'
+        {
             let (spoiler_open_html, spoiler_close_html) = spoiler_tags(opts.output_style);
             if *spoiler_open {
                 if i > plain_start {
@@ -173,8 +179,14 @@ fn scan_segment(
                             push_escaped_text(out, &text[plain_start..i]);
                         }
                         out.push_str(spoiler_open_html);
-                        let inner_first =
-                            next_trigger(inner.as_bytes(), 0, false, need_colon, need_at, !no_more_wikilinks);
+                        let inner_first = next_trigger(
+                            inner.as_bytes(),
+                            0,
+                            false,
+                            need_colon,
+                            need_at,
+                            !no_more_wikilinks,
+                        );
                         if inner_first >= inner.len() {
                             push_escaped_text(out, inner);
                         } else {
@@ -214,14 +226,7 @@ fn scan_segment(
                         *spoiler_open = true;
                         i += 2;
                         plain_start = i;
-                        i = next_trigger(
-                            bytes,
-                            i,
-                            true,
-                            need_colon,
-                            need_at,
-                            !no_more_wikilinks,
-                        );
+                        i = next_trigger(bytes, i, true, need_colon, need_at, !no_more_wikilinks);
                         continue;
                     }
                 }
@@ -231,7 +236,12 @@ fn scan_segment(
         // 2. Colon triggers: bare `http(s)://` autolink (anchored on `://`) OR `:shortcode:` emoji
         if b == b':' {
             // 2a. Bare URL autolink: check for `http://` or `https://` ending at this `:`
-            if !in_link && opts.autolink_urls && i + 2 < len && bytes[i + 1] == b'/' && bytes[i + 2] == b'/' {
+            if !in_link
+                && opts.autolink_urls
+                && i + 2 < len
+                && bytes[i + 1] == b'/'
+                && bytes[i + 2] == b'/'
+            {
                 let url_start = if i >= 5
                     && i - 5 >= plain_start
                     && bytes[i - 5..i].eq_ignore_ascii_case(b"https")
@@ -259,7 +269,7 @@ fn scan_segment(
                             out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">");
                         } else {
                             out.push_str(
-                                "\" class=\"text-accent hover:underline font-medium break-words\" target=\"_blank\" rel=\"noopener noreferrer\">",
+                                "\" class=\"scribbly-link\" target=\"_blank\" rel=\"noopener noreferrer\">",
                             );
                         }
                         push_escaped_text(out, clean_url);
@@ -344,10 +354,8 @@ fn scan_segment(
                         push_escaped_text(out, &text[plain_start..i]);
                     }
                     out.push_str("<a href=\"");
-                    push_escaped(out, href);
-                    out.push_str(
-                        "\" class=\"!font-bold !no-underline text-text-primary hover:text-accent hover:!underline transition-colors\" data-mention-user=\"",
-                    );
+                    push_escaped_href(out, href);
+                    out.push_str("\" class=\"scribbly-mention\" data-scribbly-mention=\"");
                     push_escaped(out, username);
                     out.push_str("\">@");
                     push_escaped_text(out, username);

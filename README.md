@@ -4,7 +4,7 @@ A fast, memory-safe CommonMark and GitHub Flavored Markdown engine written in Ru
 
 Named after the Australian scribbly gum (*Eucalyptus haemastoma*), whose smooth white bark is etched with natural "handwriting" trails.
 
-**Current status:** Pre-1.0 (`v0.5.0`) | **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+**Current status:** Pre-1.0 (`v0.6.0`) | **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
 
 [Install](INSTALL.md) | [Benchmarks](BENCHMARKS.md) | [Security](SECURITY.md) | [Roadmap](TODO.md) | [Changelog](CHANGELOG.md)
 
@@ -16,10 +16,10 @@ Most full-featured Markdown engines either build a full document AST in memory (
 
 We built `scribbly-md` to give Rust, PHP, C, shell, and browser projects one tiny, fast engine:
 
-- **Streaming O(paragraph) architecture:** Uses SIMD `memchr` inline fast paths and `pulldown-cmark` 0.13 NEON/AVX2 scanning instead of allocating a full document AST.
+- **Streaming O(paragraph) architecture:** Uses runtime-dispatched SIMD scanning (`AVX2`, `SSSE3`/`SSE2`, `aarch64` `NEON`, `wasm32` `simd128`, and 64-bit `SWAR`) plus `pulldown-cmark` 0.13 instead of allocating a full document AST.
 - **Zero-JS, zero-regex syntax highlighting:** Built-in byte lexer for 11 language families emitting `.scribbly-hl-*` CSS spans (ships with [`css/scribbly-hl.css`](css/scribbly-hl.css) for light and dark WCAG-AA themes) with 0 KB of client JavaScript.
-- **Rich modern Markdown from one small core:** Clean Semantic HTML5 or Utility-class output, YAML/TOML frontmatter extraction, LaTeX math passthrough, GFM alert callouts, definition lists, wikilinks, `#anchor` links, plain-text extraction, deterministic TOC outlines, noisy OCR/LLM Markdown repair, and heading-aware RAG chunking.
-- **4 crate dependencies total:** `pulldown-cmark`, `memchr`, `serde`, and `serde_json`. Zero C regex libraries, zero `syntect`, zero `clap` bloat.
+- **Rich modern Markdown from one small core:** Clean Semantic HTML5 or self-contained `.scribbly-*` Utility markup, YAML/TOML frontmatter extraction, LaTeX math passthrough, exact GitHub GFM alert callouts, definition lists, wikilinks, `#anchor` links, plain-text extraction, deterministic TOC outlines, noisy OCR/LLM Markdown repair, and heading-aware RAG chunking.
+- **3 crate dependencies total:** `pulldown-cmark`, `serde`, and `serde_json`. Zero C regex libraries, zero `syntect`, zero `clap` bloat.
 
 ---
 
@@ -150,12 +150,12 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 ## Core Features
 
 - **CommonMark + GFM:** Tables (with or without outer pipes, escaped pipes, inline code with pipes), task lists, strikethrough, footnotes, nested lists, nested blockquotes, `#anchor` links, angle-bracket `mailto:` email autolinks, and backslash escapes.
-- **Two Output Styles & Presets:** Defaults to clean framework-free `"semantic"` HTML5 (`RenderOptions::default()`), with opt-in `"utility"` markup (styled with [`css/scribbly-prose.css`](css/scribbly-prose.css)), plus `RenderOptions::chat()` and `RenderOptions::strict_gfm()` presets.
+- **Two Output Styles & Presets:** Defaults to clean framework-free `"semantic"` HTML5 (`RenderOptions::default()`), with opt-in self-contained `.scribbly-*` `"utility"` markup (styled with [`css/scribbly-prose.css`](css/scribbly-prose.css) via `--scribbly-*` custom properties), plus `RenderOptions::chat()` and `RenderOptions::strict_gfm()` presets.
 - **Frontmatter (`YAML` & `TOML`):** Recognizes leading `---` and `+++` blocks, omits them from rendered HTML/plain text/TOC, and exposes them via `extract_frontmatter()`.
-- **Optional Modern Extensions:** LaTeX math passthrough (`$...$` and `$$...$$`), definition lists (`<dl>`/`<dt>`/`<dd>`), subscript/superscript (`~sub~`, `^sup^`), wikilinks (`[[Page]]`, `[[Page|Label]]`), GFM alert callouts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`), toggleable cross-event spoilers (`||**bold** secret||`, `.scribbly-spoiler` in Semantic mode or `.ui-spoiler` button in Utility mode), toggleable emoji shortcodes, bare-URL autolinking, pre-resolved `@mentions`, standalone YouTube/X auto-embeds, preserved `<img title="...">` attributes, and Mermaid `<pre class="mermaid">` passthrough.
+- **Optional Modern Extensions:** LaTeX math passthrough (`$...$` and `$$...$$`), definition lists (`<dl>`/`<dt>`/`<dd>`), subscript/superscript (`~sub~`, `^sup^`), wikilinks (`[[Page]]`, `[[Page|Label]]`), GFM alert callouts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`, emitting exact GitHub `.markdown-alert-{note,tip,important,warning,caution}` in Semantic mode or `.scribbly-callout-*` in Utility mode), toggleable cross-event spoilers (`||**bold** secret||`, `.scribbly-spoiler` in Semantic mode or `.scribbly-spoiler-btn` button in Utility mode), toggleable emoji shortcodes, bare-URL autolinking, pre-resolved `@mentions` (`.scribbly-mention`), standalone YouTube/X auto-embeds (`.scribbly-embed-*`), preserved `<img title="...">` attributes, and Mermaid `<pre class="mermaid">` passthrough.
 - **Zero-JS Syntax Highlighting & CSS Custom Highlight API:** Byte-level lexer for 11 language families (`php`, `rust`, `js`/`ts`, `json`, `sql`, `bash`, `python`, `c`/`c++`/`c#`/`go`/`java`/`kotlin`, `html`/`xml`, `css`, `yaml`/`toml`) built around a direct `HighlightSink` with a 64 KiB cap per block, a reference light/dark stylesheet at [`css/scribbly-hl.css`](css/scribbly-hl.css), and `highlight_ranges()` (Rust, C-ABI, PHP FFI, and WASM `highlightRanges()`) with zero intermediate HTML allocation.
 - **Document, OCR & RAG Utilities:** `extract_plain_text`, `extract_toc`, `extract_frontmatter`, `normalize_markdown` (repairs BOMs, CRLF, PDF ligatures `fi`/`fl`/`ff`/`ffi`/`ffl`, NBSP/zero-width chars, Unicode Tag/Bidi smuggling, OCR soft-hyphen line wraps, ragged tables, missing heading spaces, and unclosed fences), and `chunk_markdown` (heading-aware RAG chunker with breadcrumb prepending, table-header-repeating row splits, deterministic `content_hash`, and accurate UTF-8 `start_byte`/`end_byte` spans per sub-split chunk and split table body rows).
-- **Hardened C-ABI & WASM:** 10-symbol C ABI (`include/scribbly_md.h`, ABI v5) with a zero-JSON `scribbly_md_render_flags` bitmask fast path (16 flags including `SCRIBBLY_FLAG_UTILITY`, `ALLOW_LOCAL_IMAGES`, `SPOILERS`, `EMOJI_SHORTCODES`), `std::panic::catch_unwind` on every boundary, strict O(n) DoS immunity, a 2 MiB input limit, CommonMark `HREF_SAFE` percent-encoding across links, autolinks, and wikilinks, prefix-restricted `allow_local_images` (`local_image_prefixes`), optional `image_host_allowlist` zero-click exfiltration defense, and mandatory raw-HTML escaping.
+- **Hardened C-ABI & WASM:** 10-symbol C ABI (`include/scribbly_md.h`, ABI v5) with a zero-JSON `scribbly_md_render_flags` bitmask fast path (16 flags including `SCRIBBLY_FLAG_UTILITY`, `ALLOW_LOCAL_IMAGES`, `SPOILERS`, `EMOJI_SHORTCODES`), `std::panic::catch_unwind` on every boundary, strict O(n) DoS immunity, a 2 MiB input limit, CommonMark / RFC 3986 URL percent-encoding across links, autolinks, wikilinks, and mentions, prefix-restricted `allow_local_images` (`local_image_prefixes`), optional `image_host_allowlist` zero-click exfiltration defense, and mandatory raw-HTML escaping.
 
 ---
 
@@ -163,7 +163,7 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 
 | Suite | Command | Coverage |
 | :--- | :--- | :--- |
-| Rust unit + spec + C-ABI tests | `cargo test` | 36 passed, 0 failed, 1 ignored (26 lib tests + 10 clean-room `spec_conformance` tests + 1 `#[ignore]` official `spec.txt`/`extensions.txt` audit) |
+| Rust unit + spec + C-ABI tests | `cargo test` | 41 passed, 0 failed, 1 ignored (31 lib tests + 10 clean-room `spec_conformance` tests + 1 `#[ignore]` official `spec.txt`/`extensions.txt` audit) |
 | Strict Clippy & format | `cargo fmt --check && cargo clippy --all-targets -- -D warnings` | Zero compiler or lint warnings |
 | PHP FFI smoke test | `SCRIBBLY_MD_LIB=./target/release/libscribbly_md.so php bindings/php/tests/smoke.php` | 14 live assertions across all PHP FFI methods (ABI v5) |
 | GitHub Actions CI | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Runs `fmt`, `clippy`, `test`, `build --release`, `wasm32-unknown-unknown` check, and PHP 8.3/8.4 FFI smoke test |
@@ -185,6 +185,6 @@ cargo test --test spec_conformance official_spec_txt_audit -- --ignored --nocapt
 
 ## Help Us Test & License
 
-`scribbly-md` is pre-1.0 (`v0.5.0`). If you hit a CommonMark edge case, a syntax-highlighting quirk, or an FFI issue on your platform, please open an issue with the minimal Markdown input and your OS/PHP/Rust versions.
+`scribbly-md` is pre-1.0 (`v0.6.0`). If you hit a CommonMark edge case, a syntax-highlighting quirk, or an FFI issue on your platform, please open an issue with the minimal Markdown input and your OS/PHP/Rust versions.
 
 For security reports, see [SECURITY.md](SECURITY.md). Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

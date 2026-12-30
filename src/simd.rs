@@ -184,12 +184,7 @@ pub fn scan_any4(bytes: &[u8], a: u8, b: u8, c: u8, d: u8, start: usize) -> usiz
 /// `u8x16_swizzle` WASM `simd128`), returning `bytes.len()` when absent.
 #[inline]
 #[must_use]
-pub fn scan_nibble_lut(
-    bytes: &[u8],
-    lo_lut: &[u8; 16],
-    hi_lut: &[u8; 16],
-    start: usize,
-) -> usize {
+pub fn scan_nibble_lut(bytes: &[u8], lo_lut: &[u8; 16], hi_lut: &[u8; 16], start: usize) -> usize {
     if start >= bytes.len() {
         return bytes.len();
     }
@@ -484,7 +479,8 @@ pub fn scan_any2_swar(bytes: &[u8], a: u8, b: u8, start: usize) -> usize {
         let word = u64::from_le_bytes(chunk);
         let xa = word ^ ba;
         let xb = word ^ bb;
-        let hit = ((xa.wrapping_sub(LO_MAGIC) & !xa) | (xb.wrapping_sub(LO_MAGIC) & !xb)) & HI_MAGIC;
+        let hit =
+            ((xa.wrapping_sub(LO_MAGIC) & !xa) | (xb.wrapping_sub(LO_MAGIC) & !xb)) & HI_MAGIC;
         if hit != 0 {
             return i + (hit.trailing_zeros() / 8) as usize;
         }
@@ -792,13 +788,7 @@ mod x86_impl {
 
     // SAFETY: Caller verified `avx2` via `cpu_caps()`; all loads stay within `bytes[..len]`.
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn scan_any3_avx2(
-        bytes: &[u8],
-        a: u8,
-        b: u8,
-        c: u8,
-        start: usize,
-    ) -> usize {
+    pub(super) unsafe fn scan_any3_avx2(bytes: &[u8], a: u8, b: u8, c: u8, start: usize) -> usize {
         let va = _mm256_set1_epi8(a as i8);
         let vb = _mm256_set1_epi8(b as i8);
         let vc = _mm256_set1_epi8(c as i8);
@@ -824,13 +814,7 @@ mod x86_impl {
 
     // SAFETY: `sse2` is baseline on `x86_64`; all loads stay within `bytes[..len]`.
     #[target_feature(enable = "sse2")]
-    pub(super) unsafe fn scan_any3_sse2(
-        bytes: &[u8],
-        a: u8,
-        b: u8,
-        c: u8,
-        start: usize,
-    ) -> usize {
+    pub(super) unsafe fn scan_any3_sse2(bytes: &[u8], a: u8, b: u8, c: u8, start: usize) -> usize {
         let va = _mm_set1_epi8(a as i8);
         let vb = _mm_set1_epi8(b as i8);
         let vc = _mm_set1_epi8(c as i8);
@@ -977,7 +961,10 @@ mod x86_impl {
             let chunk = unsafe { _mm_loadu_si128(ptr.add(i).cast::<__m128i>()) };
             let lo = _mm_and_si128(chunk, v_0f);
             let hi = _mm_and_si128(_mm_srli_epi16(chunk, 4), v_0f);
-            let bits = _mm_and_si128(_mm_shuffle_epi8(v_lo_tbl, lo), _mm_shuffle_epi8(v_hi_tbl, hi));
+            let bits = _mm_and_si128(
+                _mm_shuffle_epi8(v_lo_tbl, lo),
+                _mm_shuffle_epi8(v_hi_tbl, hi),
+            );
             let eq_zero = _mm_cmpeq_epi8(bits, v_zero);
             let mask = (!(_mm_movemask_epi8(eq_zero) as u32)) & 0xFFFF;
             if mask != 0 {
@@ -1255,13 +1242,7 @@ mod arm_impl {
 
     // SAFETY: `neon` is baseline on `aarch64`; all loads stay within `bytes[..len]`.
     #[target_feature(enable = "neon")]
-    pub(super) unsafe fn scan_any3_neon(
-        bytes: &[u8],
-        a: u8,
-        b: u8,
-        c: u8,
-        start: usize,
-    ) -> usize {
+    pub(super) unsafe fn scan_any3_neon(bytes: &[u8], a: u8, b: u8, c: u8, start: usize) -> usize {
         let va = vdupq_n_u8(a);
         let vb = vdupq_n_u8(b);
         let vc = vdupq_n_u8(c);

@@ -1,7 +1,7 @@
-//! Fast zero-regex parsers and HTML renderers for YouTube and X/Twitter embeds.
-//! Contract: mirrors App\Core\Components\YouTubeEmbed and App\Core\Markdown X embeds.
+//! Fast zero-regex parsers and HTML renderers for standalone YouTube and X/Twitter embeds.
 
 use crate::escape::push_escaped;
+use crate::OutputStyle;
 
 /// Extract a valid 11-character YouTube video ID from watch, youtu.be, shorts, or embed URLs.
 pub fn extract_youtube_id(raw_url: &str) -> Option<&str> {
@@ -86,8 +86,13 @@ pub fn extract_x_status(raw_url: &str) -> Option<(&str, &str)> {
     Some((handle, tweet_id))
 }
 
-/// Write an iframe YouTubeEmbed `<figure>`.
-pub fn push_youtube_embed(out: &mut String, video_id: &str, title: Option<&str>) {
+/// Write a privacy-enhanced (`youtube-nocookie.com`) iframe embed `<figure>`.
+pub fn push_youtube_embed(
+    out: &mut String,
+    video_id: &str,
+    title: Option<&str>,
+    style: OutputStyle,
+) {
     let display_title = match title.map(str::trim) {
         Some(t)
             if !t.is_empty() && !starts_with_ci(t, "http://") && !starts_with_ci(t, "https://") =>
@@ -98,31 +103,45 @@ pub fn push_youtube_embed(out: &mut String, video_id: &str, title: Option<&str>)
     };
 
     out.push_str(
-        "<figure class=\"ui-youtube-embed mt-3 mb-1 w-full max-w-xl rounded-3xl overflow-hidden border border-border-subtle bg-surface-sunken shadow-sm\" data-youtube-card=\"true\" data-youtube-id=\"",
+        "<figure class=\"scribbly-embed scribbly-embed-youtube\" data-scribbly-youtube=\"",
     );
     out.push_str(video_id);
-    out.push_str(
-        "\"><div class=\"relative aspect-video w-full bg-surface-sunken overflow-hidden\"><iframe src=\"https://www.youtube-nocookie.com/embed/",
-    );
+    if style == OutputStyle::Semantic {
+        out.push_str("\"><iframe src=\"https://www.youtube-nocookie.com/embed/");
+    } else {
+        out.push_str(
+            "\"><div class=\"scribbly-embed-frame\"><iframe src=\"https://www.youtube-nocookie.com/embed/",
+        );
+    }
     out.push_str(video_id);
     out.push_str("?rel=0\" title=\"");
     push_escaped(out, display_title);
-    out.push_str(
-        "\" loading=\"lazy\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" referrerpolicy=\"strict-origin-when-cross-origin\" allowfullscreen class=\"w-full h-full border-0 block\"></iframe></div></figure>\n",
-    );
+    if style == OutputStyle::Semantic {
+        out.push_str(
+            "\" loading=\"lazy\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" referrerpolicy=\"strict-origin-when-cross-origin\" allowfullscreen></iframe></figure>\n",
+        );
+    } else {
+        out.push_str(
+            "\" loading=\"lazy\" allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share\" referrerpolicy=\"strict-origin-when-cross-origin\" allowfullscreen></iframe></div></figure>\n",
+        );
+    }
 }
 
-/// Write a light official X/Twitter embed `<figure>`.
-pub fn push_x_embed(out: &mut String, handle: &str, tweet_id: &str) {
+/// Write a privacy-friendly (`data-dnt="true"`) X/Twitter embed `<figure>`.
+pub fn push_x_embed(out: &mut String, handle: &str, tweet_id: &str, style: OutputStyle) {
     out.push_str(
-        "<figure class=\"ui-x-embed mt-3 mb-1 w-full max-w-lg\" data-x-embed=\"true\"><blockquote class=\"twitter-tweet\" data-theme=\"light\" data-dnt=\"true\"><a href=\"https://twitter.com/",
+        "<figure class=\"scribbly-embed scribbly-embed-x\" data-scribbly-x=\"true\"><blockquote class=\"twitter-tweet\" data-theme=\"light\" data-dnt=\"true\"><a href=\"https://twitter.com/",
     );
     out.push_str(handle);
     out.push_str("/status/");
     out.push_str(tweet_id);
-    out.push_str(
-        "\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"text-xs text-accent hover:underline\">View post by @",
-    );
+    if style == OutputStyle::Semantic {
+        out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">View post by @");
+    } else {
+        out.push_str(
+            "\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"scribbly-embed-link\">View post by @",
+        );
+    }
     out.push_str(handle);
     out.push_str(" on X</a></blockquote></figure>\n");
 }

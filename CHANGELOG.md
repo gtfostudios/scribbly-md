@@ -4,6 +4,10 @@ All notable changes to `scribbly-md` are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+### Added
+- **Agent-readable CLI output (`--ai`, `--top <N>`, `inspect`):** Added compact `@scribbly-md` scalar headers and schema-once TSV tables (`#frontmatter[shown/total]`, `#headings[shown/total]`, `#links[shown/total]`, `#chunks[shown/total]`, `#plain[shown/total]`) with single-line control/ANSI sanitization, 60/40 middle-truncation, `> omitted=N` receipts, and single-line `!err scribbly-md:` stderr errors. Added an `inspect` subcommand (human, `--json`, and `--ai`) and wired `--ai` across `inspect`, `toc`, `frontmatter`, `chunks`, `plain`, `normalize`, and top-level `scribbly-md --ai [FILE]`, while keeping default Markdown-to-HTML streaming and JSON subcommand outputs unchanged. Kept all `--ai` CLI formatting in the binary crate (`src/cli_ai.rs`, `#![forbid(unsafe_code)]`) with zero new dependencies and zero `.so`/`.wasm` size impact.
+
 ## [0.6.0] - 2026-12-30
 ### Breaking
 - **Self-contained `.scribbly-*` Utility markup & `data-scribbly-*` hooks:** Replaced all framework-specific utility classes (`bg-surface-*`, `text-accent`, `rounded-3xl`, etc.), legacy `.ui-*` classes, `--color-*` CSS variables, and generic `data-*` hooks across `OutputStyle::Utility`, mentions, and embeds with standalone `.scribbly-*` classes, `--scribbly-*` custom properties in `css/scribbly-prose.css`, and `data-scribbly-*` attributes (`data-scribbly-spoiler`, `data-scribbly-copy`, `data-scribbly-lightbox-src`, `data-scribbly-lightbox-alt`, `data-scribbly-youtube`, `data-scribbly-x`, `data-scribbly-mention`). C-ABI stays at `SCRIBBLY_MD_ABI_VERSION = 5`.

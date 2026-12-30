@@ -93,7 +93,16 @@ cargo build --release
 ./target/release/scribbly-md plain article.md
 ./target/release/scribbly-md normalize noisy_ocr.md
 ./target/release/scribbly-md chunks guide.md --max-chars 1200
+
+# Compact agent-readable inspection and extraction (--ai, --top N, 0 = all)
+./target/release/scribbly-md --ai README.md
+./target/release/scribbly-md inspect --ai --top 10 README.md
+./target/release/scribbly-md toc --ai README.md
+./target/release/scribbly-md frontmatter --ai post.md
+./target/release/scribbly-md chunks --ai --top 10 guide.md
 ```
+
+Default `render` output stays a raw HTML byte stream, and `toc`, `frontmatter`, and `chunks` still emit strict JSON unless `--ai` is passed explicitly. Passing `--ai` switches to a bounded `@scribbly-md` scalar summary plus schema-once `#frontmatter[shown/total]`, `#headings[shown/total]`, `#links[shown/total]`, `#chunks[shown/total]`, or `#plain[shown/total]` TSV tables, with `> omitted=N` receipts when clipped and single-line `!err scribbly-md:` errors on stderr.
 
 ### Rust (`rlib` via crates.io)
 
@@ -174,7 +183,7 @@ See [INSTALL.md](INSTALL.md) for PHP-FPM `ffi.preload` setup, C-ABI integration,
 
 | Suite | Command | Coverage |
 | :--- | :--- | :--- |
-| Rust unit + spec + C-ABI tests | `cargo test` | 42 passed, 0 failed, 1 ignored (32 lib tests + 10 clean-room `spec_conformance` tests + 1 `#[ignore]` official `spec.txt`/`extensions.txt` audit) |
+| Rust unit + spec + C-ABI + CLI tests | `cargo test` | 53 passed, 0 failed, 1 ignored (32 lib tests + 8 CLI `--ai` unit tests + 10 clean-room `spec_conformance` tests + 3 `cli_ai` integration tests + 1 `#[ignore]` official `spec.txt`/`extensions.txt` audit) |
 | Strict Clippy & format | `cargo fmt --check && cargo clippy --all-targets -- -D warnings` | Zero compiler or lint warnings |
 | PHP FFI smoke test | `SCRIBBLY_MD_LIB=./target/release/libscribbly_md.so php bindings/php/tests/smoke.php` | 15 live assertions across all PHP FFI methods (ABI v5) |
 | GitHub Actions CI | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Runs `fmt`, `clippy`, `test`, `build --release`, `wasm32-unknown-unknown` check, and PHP 8.3/8.4 FFI smoke test |
